@@ -170,10 +170,10 @@ def process_all_views():
         ov1 = Image.new("RGBA", im1.size, (0, 0, 0, 0))
         d1 = ImageDraw.Draw(ov1)
         draw_callout(d1, st1, (70, 175),    (310, 725),  "Youghiogheny River", "Horseshoe peninsula (~725 ft elev.)", accent=(75, 205, 200, 255))
-        draw_callout(d1, st1, (1320, 145),  (1175, 556), "Gas Turbines / Enclosed Engines (~50%)", "Langan NE +/-109 ac + Central 10 ac (placeholder heights)", accent=(245, 125, 75, 255))
-        draw_callout(d1, st1, (1760, 315),  (1898, 572), "14 Two-Story Data Centers (3,248 MW)", "154,655 sf baseplate, 232 MW ea (placeholder 45 ft H)", accent=(120, 195, 255, 255))
-        draw_callout(d1, st1, (64, 920),    (838, 873),  "Bloom Energy Fuel Cells (~1,685 MW / ~52%)", "North 25.6 ac + South 17 ac double-stack (placeholder 14 ft H)", accent=(235, 115, 185, 255))
-        draw_callout(d1, st1, (70, 1120),   (413, 1053), "Proposed 10-ft High, +/-100-ft Wide Berm", "Langan western buffer + multi-species tree screen", accent=(120, 215, 125, 255))
+        draw_callout(d1, st1, (1320, 145),  (1174, 546), "Gas Turbines / Enclosed Engines (~50%)", "Langan NE +/-109 ac + Central 10 ac (placeholder heights)", accent=(245, 125, 75, 255))
+        draw_callout(d1, st1, (1760, 315),  (1898, 565), "14 Two-Story Data Centers (3,248 MW)", "154,655 sf baseplate, 232 MW ea (placeholder 45 ft H)", accent=(120, 195, 255, 255))
+        draw_callout(d1, st1, (64, 920),    (851, 848),  "Bloom Energy Fuel Cells (~1,685 MW / ~52%)", "North 25.6 ac + South 17 ac double-stack (placeholder 14 ft H)", accent=(235, 115, 185, 255))
+        draw_callout(d1, st1, (70, 1120),   (789, 1017), "Proposed 10-ft High, +/-100-ft Wide Berm", "Langan western buffer + multi-species tree screen", accent=(120, 215, 125, 255))
         draw_callout(d1, st1, (1910, 1110), (1650, 589), "Deed Restricted / Former Landfill", "Preserved outside data center footprint", accent=(235, 195, 115, 255))
         draw_north_arrow(d1, st1, 2475, 185, angle_deg=38, label="N")
         im1 = Image.alpha_composite(im1, ov1)
@@ -197,11 +197,11 @@ def process_all_views():
         )
         ov2 = Image.new("RGBA", im2.size, (0, 0, 0, 0))
         d2 = ImageDraw.Draw(ov2)
-        draw_callout(d2, st2, (64, 300),    (1320, 760), "Bloom Energy Fuel Cell Yard (~52%)", "North yard +/-1,005 MW (placeholder 14 ft H)", accent=(235, 115, 185, 255))
-        draw_callout(d2, st2, (1480, 265),  (1513, 652), "Central Power Gen & Stacks (~50%)", "Placeholder: 65 ft acoustic halls / 110 ft stacks", accent=(245, 125, 75, 255))
-        draw_callout(d2, st2, (1860, 420),  (1913, 681), "Two-Story Data Center Rooflines", "Placeholder: 45 ft height + rooftop chillers", accent=(120, 195, 255, 255))
-        draw_callout(d2, st2, (1420, 1130), (1275, 985), "Proposed 10-ft Berm + Tree Screen", "Langan 10-ft H / 100-ft W landscaped buffer", accent=(120, 215, 125, 255))
-        draw_callout(d2, st2, (72, 765),    (220, 1110), "Nearest Western Ridge Homes", "Real OSM neighborhood edge (~100 ft property setback)", accent=(245, 172, 48, 255))
+        draw_callout(d2, st2, (860, 300),   (1280, 760), "Bloom Energy Fuel Cell Yard (~52%)", "North yard +/-1,005 MW (placeholder 14 ft H)", accent=(235, 115, 185, 255))
+        draw_callout(d2, st2, (1560, 420),  (1620, 690), "Central Power Gen & Stacks (~50%)", "Placeholder: 65 ft acoustic halls / 110 ft stacks", accent=(245, 125, 75, 255))
+        draw_callout(d2, st2, (64, 420),    (510, 715), "Two-Story Data Center Rooflines", "Placeholder: 45 ft height + rooftop chillers", accent=(120, 195, 255, 255))
+        draw_callout(d2, st2, (1420, 1130), (1550, 840), "Proposed 10-ft Berm + Tree Screen", "Langan 10-ft H / 100-ft W landscaped buffer", accent=(120, 215, 125, 255))
+        draw_callout(d2, st2, (72, 765),    (220, 1110), "Nearest Western Ridge Homes", "Real OpenStreetMap home locations", accent=(245, 172, 48, 255))
         im2 = Image.alpha_composite(im2, ov2)
         out2 = os.path.join(RENDER_DIR, "02_nearest_home_sightline_hq.png")
         im2.convert("RGB").save(out2, optimize=True)
@@ -218,14 +218,14 @@ def process_all_views():
         im3 = draw_header_footer(
             im3, st3,
             "GEOREFERENCED TOP-DOWN PLAN  |  SETBACKS & ILLUSTRATIVE DISTANCE ZONES",
-            "Orthographic 1:1 Scale (EPSG:3857)  |  534 OSM Homes, 100-ft Setback, 1,000-ft Radiating Rings & Langan 1,500-ft Buffer",
+            "Orthographic 1:1 Scale (EPSG:3857)  |  534 OSM Homes, Langan Property Line, 1,000-ft Radiating Rings & Langan 1,500-ft Buffer",
             "ACOUSTIC NOTE:",
             "Rings show ILLUSTRATIVE DISTANCE / NOISE-DISSIPATION ZONES ONLY (100 / 250 / 500 / 1,000 / 1,500 ft). NO CERTIFIED dBA VALUES. Pending licensed acoustic study."
         )
         ov3 = Image.new("RGBA", im3.size, (0, 0, 0, 0))
         d3 = ImageDraw.Draw(ov3)
         draw_legend(d3, st3, 38, 126, "ILLUSTRATIVE ZONES (PENDING ACOUSTIC STUDY)", [
-            ((245, 45, 38, 255),   "100 ft Setback / Inner Ring & Property Line"),
+            ((245, 45, 38, 255),   "100 ft Inner Ring  /  Langan Property Line"),
             ((245, 125, 28, 255),  "250 ft Illustrative Distance Ring"),
             ((245, 205, 35, 255),  "500 ft Illustrative Distance Ring"),
             ((45, 205, 245, 255),  "1,000 ft Illustrative Noise-Dissipation Limit"),
@@ -235,8 +235,8 @@ def process_all_views():
             ((115, 210, 120, 255), "Langan 10-ft H / 100-ft W Berm + Trees"),
         ])
         draw_callout(d3, st3, (70, 1165),   (292, 831),  "Nearest Homes (Mount Vernon)", "Real OSM footprints along western ridge", accent=(245, 172, 48, 255))
-        draw_callout(d3, st3, (1900, 136),  (1798, 358), "NE Enclosed Engines (+/-109 ac)", "Gas turbine / engine power generation yard", accent=(245, 125, 75, 255))
-        draw_callout(d3, st3, (1940, 1080), (1940, 930), "14 Data Center Buildings", "3,248 MW total (Langan Dec 21/22)", accent=(120, 195, 255, 255))
+        draw_callout(d3, st3, (1900, 136),  (1742, 343), "NE Enclosed Engines (+/-109 ac)", "Gas turbine / engine power generation yard", accent=(245, 125, 75, 255))
+        draw_callout(d3, st3, (1940, 1080), (1939, 830), "14 Data Center Buildings", "3,248 MW total (Langan Dec 21/22)", accent=(120, 195, 255, 255))
 
         # Exact orthographic scale bar for ortho_scale=3100m across full width W3
         sb_x, sb_y = st3.pt((2215, 1295))
@@ -271,12 +271,12 @@ def process_all_views():
         )
         ov4 = Image.new("RGBA", im4.size, (0, 0, 0, 0))
         d4 = ImageDraw.Draw(ov4)
-        draw_callout(d4, st4, (64, 175),    (781, 970),  "Bloom Energy North Yard (+/-1,005 MW)", "+/-25.6 ac modular double-stack arrays (placeholder 14 ft H)", accent=(235, 115, 185, 255))
-        draw_callout(d4, st4, (64, 1140),   (467, 1267), "Langan 10-ft High / 100-ft Wide Berm", "Western residential earthwork + organic tree screen", accent=(120, 215, 125, 255))
-        draw_callout(d4, st4, (790, 155),   (1368, 530), "NE Gas Turbines / Enclosed Engines (+/-109 ac)", "50% Power Gen yard (placeholder: 65 ft halls, 110 ft stacks)", accent=(245, 125, 75, 255))
-        draw_callout(d4, st4, (1765, 295),  (1612, 841), "Central Power Gen Building (+/-10 ac)", "Langan central power pad + acoustic halls & stacks", accent=(245, 125, 75, 255))
-        draw_callout(d4, st4, (1845, 550),  (2207, 828), "Two-Story Data Center Buildings", "154,655 sf baseplate, rooftop chillers (placeholder 45 ft H)", accent=(120, 195, 255, 255))
-        draw_callout(d4, st4, (1815, 1165), (1838, 1170),"Bloom South Yard (+/-680 MW)", "+/-17 ac modular double-stack arrays", accent=(235, 115, 185, 255))
+        draw_callout(d4, st4, (64, 175),    (808, 942),  "Bloom Energy North Yard (+/-1,005 MW)", "+/-25.6 ac modular double-stack arrays (placeholder 14 ft H)", accent=(235, 115, 185, 255))
+        draw_callout(d4, st4, (64, 1140),   (588, 1262), "Langan 10-ft High / 100-ft Wide Berm", "Western residential earthwork + organic tree screen", accent=(120, 215, 125, 255))
+        draw_callout(d4, st4, (790, 155),   (1368, 529), "NE Gas Turbines / Enclosed Engines (+/-109 ac)", "50% Power Gen yard (placeholder: 65 ft halls, 110 ft stacks)", accent=(245, 125, 75, 255))
+        draw_callout(d4, st4, (1765, 295),  (1616, 839), "Central Power Gen Building (+/-10 ac)", "Langan central power pad + acoustic halls & stacks", accent=(245, 125, 75, 255))
+        draw_callout(d4, st4, (1845, 550),  (2207, 827), "Two-Story Data Center Buildings", "154,655 sf baseplate, rooftop chillers (placeholder 45 ft H)", accent=(120, 195, 255, 255))
+        draw_callout(d4, st4, (1130, 1290), (1761, 1170),"Bloom South Yard (+/-680 MW)", "+/-17 ac modular double-stack arrays", accent=(235, 115, 185, 255))
         im4 = Image.alpha_composite(im4, ov4)
         out4 = os.path.join(RENDER_DIR, "04_power_and_berm_closeup_hq.png")
         im4.convert("RGB").save(out4, optimize=True)

@@ -275,7 +275,10 @@ def encode_mp4_via_blender_vse(frames_dir, output_mp4, fps, res_x, res_y, total_
     if not files:
         raise RuntimeError(f"No frames found in {src_dir}")
 
-    seq = vse_scene.sequence_editor.sequences.new_image(
+    # Blender 5 renamed `sequences` to `strips`.
+    editor = vse_scene.sequence_editor
+    strips = editor.strips if hasattr(editor, "strips") else editor.sequences
+    seq = strips.new_image(
         name="FlythroughFrames",
         filepath=os.path.join(src_dir, files[0]),
         channel=1,
@@ -284,6 +287,8 @@ def encode_mp4_via_blender_vse(frames_dir, output_mp4, fps, res_x, res_y, total_
     for fn in files[1:]:
         seq.elements.append(fn)
 
+    if hasattr(vse_scene.render.image_settings, "media_type"):
+        vse_scene.render.image_settings.media_type = 'VIDEO'
     vse_scene.render.image_settings.file_format = 'FFMPEG'
     vse_scene.render.ffmpeg.format = 'MPEG4'
     vse_scene.render.ffmpeg.codec = 'H264'
@@ -306,9 +311,6 @@ def main():
     scene = bpy.context.scene
     configure_metal_cycles(scene)
     build_drone_camera(scene, total_frames)
-
-    # Save camera into blend file so user can also inspect/tweak Cam_05_Drone_Flythrough in Blender GUI
-    bpy.ops.wm.save_as_mainfile(filepath=BLEND_PATH)
 
     if OPTS["encode_only"]:
         ov_dir = os.path.join(RENDER_DIR, "flythrough_frames_hud")
@@ -339,8 +341,10 @@ def main():
     rendered_cnt = 0
     for f in range(f_start, f_end + 1):
         out_p = os.path.join(FRAMES_DIR, f"frame_{f:04d}.png")
-        if os.path.exists(out_p) and os.path.getsize(out_p) > 20000:
-            continue  # Resume cleanly if already rendered
+        # Resume an interrupted run, but never reuse frames rendered from an older scene file.
+        if (os.path.exists(out_p) and os.path.getsize(out_p) > 20000
+                and os.path.getmtime(out_p) > os.path.getmtime(BLEND_PATH)):
+            continue
         scene.frame_set(f)
         scene.render.filepath = out_p
         t0 = time.perf_counter()
