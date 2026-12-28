@@ -42,9 +42,18 @@ FT_TO_M = 0.3048
 DC_LEN_M            = 168.0                 # 154,655 sf baseplate / 309,310 sf 2-story
 DC_WID_M            = 86.0
 DC_HEIGHT_M         = 45.0 * FT_TO_M        # 45 ft PLACEHOLDER (+ ~10 ft rooftop chillers)
-BLOOM_UNIT_H_M      = 14.0 * FT_TO_M        # 14 ft PLACEHOLDER double-stack height
-TURBINE_HALL_H_M    = 65.0 * FT_TO_M        # 65 ft PLACEHOLDER acoustic hall
-TURBINE_STACK_H_M   = 110.0 * FT_TO_M       # 110 ft PLACEHOLDER exhaust stacks
+# Fuel cells: stacked 3 high in the open (Tim Hendricks, Dec 28 2026). Unit size is Bloom's published
+# stackable 325 kW Energy Server 6.5: 34'2" x 4'6" x 9'3". Spacing is a PLACEHOLDER.
+BLOOM_LEVELS        = 3
+BLOOM_UNIT_LEN_M    = 10.4
+BLOOM_UNIT_WID_M    = 1.4
+BLOOM_LEVEL_H_M     = 9.25 * FT_TO_M
+# Gas engines: 3 levels inside buildings (Tim Hendricks, Dec 28 2026). PLACEHOLDER heights follow a WV air permit
+# for the same Cat G3520K engine (R14-0042): 20 ft hall eave per level, stacks 30 ft above the roof.
+ENGINE_LEVELS       = 3
+ENGINE_LEVEL_H_M    = 20.0 * FT_TO_M
+ENGINE_HALL_H_M     = ENGINE_LEVELS * ENGINE_LEVEL_H_M
+ENGINE_STACK_H_M    = ENGINE_HALL_H_M + 30.0 * FT_TO_M
 BERM_HEIGHT_M       = 10.0 * FT_TO_M        # 10 ft EXACT LANGAN SPEC
 BERM_HALF_BASE_M    = 50.0 * FT_TO_M        # +/- 100 ft wide EXACT LANGAN SPEC
 BERM_HALF_CREST_M   = 11.0 * FT_TO_M
@@ -165,7 +174,7 @@ BLOOM_YARDS = [
 # The engine halls sit on a rectangle that stays inside the green yard and clear of the loop road.
 _ENGINE = LANGAN["engine"]
 _POWER = LANGAN["power"]
-TURBINE_YARDS = [
+POWER_YARDS = [
     (_ENGINE["name"], _ENGINE["u"], _ENGINE["v"], _ENGINE["len_m"], _ENGINE["wid_m"], _ENGINE["rot"], _ENGINE.get("units", 5)),
     ("PowerGen_Central_10ac", _POWER["u"], _POWER["v"], _POWER["len_m"], _POWER["wid_m"], _POWER["rot"], 2),
 ]
@@ -250,11 +259,11 @@ def register_all_graded_pads():
         GRADED_PADS[name] = dict(cx=float(gx[keep].mean()), cy=float(gy[keep].mean()), poly=poly,
                                  rot_deg=rot, z_pad=float(np.median(zs)), blend_min=52.0, slope_ratio=3.4, kind="bloom")
 
-    for name, u, v, pl, pw, rot, _ in TURBINE_YARDS:
+    for name, u, v, pl, pw, rot, _ in POWER_YARDS:
         cx, cy = uv_to_xy(u, v)
         z_pad = compute_balanced_pad_z(cx, cy, pl, pw, rot, bias_cut=0.40)
         GRADED_PADS[name] = dict(cx=cx, cy=cy, hx=pl * 0.5, hy=pw * 0.5,
-                                 rot_deg=rot, z_pad=z_pad, blend_min=50.0, slope_ratio=3.1, kind="turbine")
+                                 rot_deg=rot, z_pad=z_pad, blend_min=50.0, slope_ratio=3.1, kind="engine")
 
     lname, lu, lv, lpl, lpw, lrot = LANDFILL_SPEC
     cx, cy = uv_to_xy(lu, lv)
@@ -448,7 +457,7 @@ COL_TERRAIN     = make_collection("01_Terrain_and_River")
 COL_ROADS       = make_collection("02_Campus_Access_Roads")
 COL_DC          = make_collection("03_DataCenters_14_Langan")
 COL_BLOOM       = make_collection("04_Bloom_FuelCells_50pct")
-COL_TURBINE     = make_collection("05_GasTurbines_PowerGen_50pct")
+COL_ENGINE     = make_collection("05_GasEngines_PowerGen_50pct")
 COL_BERM        = make_collection("06_Berm_10ft_and_Trees")
 COL_HOMES       = make_collection("07_Nearby_Homes_OSM")
 COL_RINGS       = make_collection("08_Noise_and_Setback_Overlays")
@@ -1060,11 +1069,10 @@ MAT_BLOOM_VENT  = make_pbr_mat("Mat_Bloom_Vent", (0.16, 0.19, 0.23), roughness=0
 MAT_BLOOM_CURB  = make_pbr_mat("Mat_Bloom_PerimeterSteel", (0.18, 0.21, 0.25), roughness=0.52, metallic=0.55)
 MAT_SWITCHGEAR  = make_pbr_mat("Mat_Switchgear", (0.26, 0.31, 0.36), roughness=0.44, metallic=0.52, ao_dist=3.0)
 
-MAT_TURB_HALL   = make_arch_metal_panel_pbr("Mat_Turbine_Hall", (0.25, 0.31, 0.38), (0.20, 0.26, 0.33),
+MAT_ENGINE_HALL   = make_arch_metal_panel_pbr("Mat_Engine_Hall", (0.25, 0.31, 0.38), (0.20, 0.26, 0.33),
                                             roughness=0.40, metallic=0.48, rib_scale=2.4)
-MAT_TURB_ROOF   = make_pbr_mat("Mat_Turbine_Roof", (0.27, 0.31, 0.35), roughness=0.58, metallic=0.38)
-MAT_TURB_STACK  = make_pbr_mat("Mat_Turbine_Stack", (0.72, 0.74, 0.76), roughness=0.24, metallic=0.86)
-MAT_STACK_BAND  = make_pbr_mat("Mat_Stack_AviationRed", (0.70, 0.13, 0.09), roughness=0.40, metallic=0.22)
+MAT_ENGINE_ROOF   = make_pbr_mat("Mat_Engine_Roof", (0.27, 0.31, 0.35), roughness=0.58, metallic=0.38)
+MAT_ENGINE_STACK  = make_pbr_mat("Mat_Engine_Stack", (0.72, 0.74, 0.76), roughness=0.24, metallic=0.86)
 
 MAT_BERM_GRASS  = make_foliage_pbr("Mat_Berm_MeadowGrass",
                                    (0.085, 0.165, 0.048), (0.145, 0.235, 0.072), (0.205, 0.265, 0.092),
@@ -1112,7 +1120,7 @@ MAT_RING_500   = make_overlay_mat("Mat_Ring_500ft", (245, 205, 35))
 MAT_RING_1000  = make_overlay_mat("Mat_Ring_1000ft", (45, 205, 245))
 MAT_RING_1500  = make_overlay_mat("Mat_Ring_1500ft", (175, 112, 245))
 MAT_BLOOM_RING = make_overlay_mat("Mat_Bloom_ZoneLine", (225, 85, 165))
-MAT_TURB_RING  = make_overlay_mat("Mat_Turb_ZoneLine", (235, 105, 55))
+MAT_ENGINE_RING  = make_overlay_mat("Mat_Engine_ZoneLine", (235, 105, 55))
 
 # ------------------------------------------------------------------------------
 # 1. Build Full-Resolution Civil-Graded 3DEP Terrain + Rippled Youghiogheny River
@@ -1587,7 +1595,7 @@ def add_engine_yard_surface(name, uv_pts, mat, col):
 # ------------------------------------------------------------------------------
 # 2. Internal Campus Access Roads (Asphalt + Lane Markings + Concrete Curbs)
 # ------------------------------------------------------------------------------
-add_engine_yard_surface("PowerGen_NE_Yard", ENGINE_YARD_UV, MAT_BERM_GRASS, COL_TURBINE)
+add_engine_yard_surface("PowerGen_NE_Yard", ENGINE_YARD_UV, MAT_BERM_GRASS, COL_ENGINE)
 
 for rname, rpts, rwid in ROAD_SPECS:
     build_road_with_curbs(rname, rpts, rwid, MAT_ASPHALT, COL_ROADS)
@@ -1688,7 +1696,7 @@ for name, u, v, rot in DC_BUILDINGS:
     build_detailed_dc(name, u, v, rot)
 
 # ------------------------------------------------------------------------------
-# 4. Bloom Energy Double-Stack Fuel Cell Yards (~1,685 MW, ~52%)
+# 4. Bloom Energy Three-High Open-Air Fuel Cell Yards (~1,685 MW, ~52%)
 # ------------------------------------------------------------------------------
 def add_polygon_slab(name, poly, z_top, pad_mat, col, depth=2.2):
     if sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1])) < 0:
@@ -1712,7 +1720,7 @@ def add_polygon_slab(name, poly, z_top, pad_mat, col, depth=2.2):
     return obj
 
 def build_bloom_yard(prefix, yard_uv, rot_deg, pitch):
-    """Fill the traced Langan yard with fuel-cell enclosures. Unit size and spacing are placeholders."""
+    """Fill the traced Langan yard with open-air groups of fuel cells: 3 units side by side, 3 levels high."""
     pad = GRADED_PADS[prefix]
     poly, x, y, z_pad = pad["poly"], pad["cx"], pad["cy"], pad["z_pad"]
     rad = math.radians(rot_deg)
@@ -1746,14 +1754,16 @@ def build_bloom_yard(prefix, yard_uv, rot_deg, pitch):
             wys = np.array([y + px * sa + py * ca for px, py in corners])
             if points_in_poly(wxs, wys, poly).all() and poly_edge_distance(wxs, wys, poly).min() >= inset:
                 centers.append((x + lx * ca - ly * sa, y + lx * sa + ly * ca))
-    print(f"[Bloom] {prefix}: {len(centers)} placeholder enclosures")
+    print(f"[Bloom] {prefix}: {len(centers)} fuel cell groups x 9 units = {len(centers) * 9 * 0.325:.0f} MW at 325 kW each")
 
-    def add_units(sfx, sx, sy, z0, height, mat):
+    def add_units(sfx, parts, mat):
+        """parts: (local x, local y, size x, size y, base z above pad, height) repeated at every group."""
         bm = bmesh.new()
         for wx, wy in centers:
-            for vt in bmesh.ops.create_cube(bm, size=1.0)["verts"]:
-                px, py, pz = vt.co.x * sx, vt.co.y * sy, (vt.co.z + 0.5) * height
-                vt.co = (wx + px * ca - py * sa, wy + px * sa + py * ca, z0 + pz)
+            for ox, oy, sx, sy, z0, height in parts:
+                for vt in bmesh.ops.create_cube(bm, size=1.0)["verts"]:
+                    px, py, pz = ox + vt.co.x * sx, oy + vt.co.y * sy, (vt.co.z + 0.5) * height
+                    vt.co = (wx + px * ca - py * sa, wy + px * sa + py * ca, z_pad + z0 + pz)
         mesh = bpy.data.meshes.new(prefix + sfx + "_Mesh")
         bm.to_mesh(mesh)
         bm.free()
@@ -1761,30 +1771,36 @@ def build_bloom_yard(prefix, yard_uv, rot_deg, pitch):
         obj.data.materials.append(mat)
         link_obj(obj, COL_BLOOM)
 
-    add_units("_ConcStrips", col_pitch * 0.96, row_pitch * 0.62, z_pad, 0.25, MAT_PAD_CONC)
-    add_units("_Units", ux, uy, z_pad + 0.22, BLOOM_UNIT_H_M, MAT_BLOOM_BODY)
-    # Dark louver band between the lower and upper stack
-    add_units("_Vents", ux + 0.16, uy + 0.16, z_pad + 0.22 + BLOOM_UNIT_H_M * 0.48, 0.55, MAT_BLOOM_VENT)
+    base, deck_h = 0.25, 0.28
+    lanes = (-3.1, 0.0, 3.1)
+    frame_l, frame_w = BLOOM_UNIT_LEN_M + 1.2, 2 * lanes[-1] + BLOOM_UNIT_WID_M + 1.0
+    add_units("_ConcStrips", [(0, 0, frame_l + 1.6, frame_w + 1.6, 0, base)], MAT_PAD_CONC)
+    add_units("_Units", [(0, ly, BLOOM_UNIT_LEN_M, BLOOM_UNIT_WID_M, base + lv * BLOOM_LEVEL_H_M, BLOOM_LEVEL_H_M - deck_h)
+                         for lv in range(BLOOM_LEVELS) for ly in lanes], MAT_BLOOM_BODY)
+    # Open steel frame: a service deck under each upper level, on six posts
+    add_units("_Frame", [(0, 0, frame_l, frame_w, base + lv * BLOOM_LEVEL_H_M - deck_h, deck_h) for lv in range(1, BLOOM_LEVELS)]
+              + [(px * frame_l * 0.5, py * frame_w * 0.5, 0.3, 0.3, base, BLOOM_LEVELS * BLOOM_LEVEL_H_M - deck_h)
+                 for px in (-1, 0, 1) for py in (-1, 1)], MAT_BLOOM_VENT)
 
 for spec in BLOOM_YARDS:
     build_bloom_yard(*spec)
 
 # ------------------------------------------------------------------------------
-# 5. Natural Gas Turbines / Enclosed Engines Power Generation (~50%)
+# 5. Natural Gas Engine Halls (~50%)
 # ------------------------------------------------------------------------------
-def build_turbine_complex(prefix, u_c, v_c, pad_l, pad_w, rot_deg, n_units):
+def build_engine_complex(prefix, u_c, v_c, pad_l, pad_w, rot_deg, n_units):
     pad = GRADED_PADS[prefix]
     x, y, z_pad = pad["cx"], pad["cy"], pad["z_pad"]
     rad = math.radians(rot_deg)
     ca, sa = math.cos(rad), math.sin(rad)
 
-    add_finished_pad_slab(prefix + "_Pad", pad, MAT_PAD_CONC, COL_TURBINE)
+    add_finished_pad_slab(prefix + "_Pad", pad, MAT_PAD_CONC, COL_ENGINE)
 
     # View-3-only outline
     for side in (-1, 1):
         ox = -sa * side * (pad_w * 0.5 - 1.5)
         oy =  ca * side * (pad_w * 0.5 - 1.5)
-        o = add_box(f"{prefix}_MapEdgeY{side}", x + ox, y + oy, z_pad + 20.0, pad_l, 3.6, 0.5, rot_deg, MAT_TURB_RING, COL_RINGS)
+        o = add_box(f"{prefix}_MapEdgeY{side}", x + ox, y + oy, z_pad + 20.0, pad_l, 3.6, 0.5, rot_deg, MAT_ENGINE_RING, COL_RINGS)
         o.visible_shadow = False
 
     spacing = (pad_l * 0.82) / max(n_units, 1)
@@ -1794,24 +1810,28 @@ def build_turbine_complex(prefix, u_c, v_c, pad_l, pad_w, rot_deg, n_units):
         wy = y + lx * sa
         hsx = spacing * 0.70
         hsy = pad_w * 0.44
-        # Standing-seam steel acoustic turbine hall
-        add_box(f"{prefix}_Hall_{k+1}", wx, wy, z_pad, hsx, hsy, TURBINE_HALL_H_M, rot_deg, MAT_TURB_HALL, COL_TURBINE)
-        add_box(f"{prefix}_Roof_{k+1}", wx, wy, z_pad + TURBINE_HALL_H_M, hsx - 1.4, hsy - 1.4, 0.85, rot_deg, MAT_TURB_ROOF, COL_TURBINE)
-        add_box(f"{prefix}_Intake_{k+1}", wx, wy, z_pad + TURBINE_HALL_H_M * 0.55, hsx + 0.5, hsy + 0.5, 3.5, rot_deg, MAT_DC_LOUVER, COL_TURBINE)
+        add_box(f"{prefix}_Hall_{k+1}", wx, wy, z_pad, hsx, hsy, ENGINE_HALL_H_M, rot_deg, MAT_ENGINE_HALL, COL_ENGINE)
+        add_box(f"{prefix}_Roof_{k+1}", wx, wy, z_pad + ENGINE_HALL_H_M, hsx - 1.4, hsy - 1.4, 0.85, rot_deg, MAT_ENGINE_ROOF, COL_ENGINE)
+        for lv in range(ENGINE_LEVELS):
+            add_box(f"{prefix}_Intake_{k+1}_L{lv+1}", wx, wy, z_pad + (lv + 0.52) * ENGINE_LEVEL_H_M, hsx + 0.5, hsy + 0.5, 1.9,
+                    rot_deg, MAT_DC_LOUVER, COL_ENGINE)
         # Step-up substation transformer skid
         tx = wx + sa * (hsy * 0.65)
         ty = wy - ca * (hsy * 0.65)
-        add_box(f"{prefix}_Xfmr_{k+1}", tx, ty, z_pad, hsx * 0.42, 12.0, 6.5, rot_deg, MAT_SWITCHGEAR, COL_TURBINE)
-        # Dual brushed-steel exhaust stacks with structural collars & aviation warning band
-        for s_off in (-spacing * 0.16, spacing * 0.16):
-            sx = wx + s_off * ca - (pad_w * 0.28) * sa
-            sy = wy + s_off * sa + (pad_w * 0.28) * ca
-            add_cylinder(f"{prefix}_Stack_{k+1}_{s_off:.0f}", sx, sy, z_pad, 3.1, TURBINE_STACK_H_M, MAT_TURB_STACK, COL_TURBINE)
-            add_cylinder(f"{prefix}_Collar_{k+1}_{s_off:.0f}", sx, sy, z_pad + TURBINE_STACK_H_M * 0.45, 3.35, 1.2, MAT_DC_PARAPET, COL_TURBINE)
-            add_cylinder(f"{prefix}_Band_{k+1}_{s_off:.0f}",  sx, sy, z_pad + TURBINE_STACK_H_M * 0.84, 3.18, 2.9, MAT_STACK_BAND, COL_TURBINE)
+        add_box(f"{prefix}_Xfmr_{k+1}", tx, ty, z_pad, hsx * 0.42, 12.0, 6.5, rot_deg, MAT_SWITCHGEAR, COL_ENGINE)
+        # Slim exhaust stacks (each a cluster of about four engine exhausts) and rooftop radiators
+        roof_z = z_pad + ENGINE_HALL_H_M + 0.85
+        for row in (-1, 1):
+            for j in range(12):
+                ox, oy = (j - 5.5) * hsx * 0.075, row * hsy * 0.10
+                add_cylinder(f"{prefix}_Stack_{k+1}_{row}_{j+1}", wx + ox * ca - oy * sa, wy + ox * sa + oy * ca,
+                             z_pad, 0.76, ENGINE_STACK_H_M, MAT_ENGINE_STACK, COL_ENGINE)
+            oy = row * hsy * 0.31
+            add_box(f"{prefix}_Radiators_{k+1}_{row}", wx - oy * sa, wy + oy * ca, roof_z, hsx * 0.86, hsy * 0.20, 2.4,
+                    rot_deg, MAT_DC_CHILLER, COL_ENGINE)
 
-for spec in TURBINE_YARDS:
-    build_turbine_complex(*spec)
+for spec in POWER_YARDS:
+    build_engine_complex(*spec)
 
 # Deed-Restricted Former Demolition Debris Landfill (preserved outside footprint)
 lname = LANDFILL_SPEC[0]
@@ -2263,7 +2283,7 @@ def build_berm_and_gn_forest():
         # Clear pad interior + perimeter service aisle
         dens = np.where(dist < 13.0, 0.0, dens)
         # Lush screening tree belt along outer graded embankment slopes (softens transitions in View 2 & View 4!)
-        if p["kind"] in ("bloom", "dc", "turbine"):
+        if p["kind"] in ("bloom", "dc", "engine"):
             belt = (dist >= 15.0) & (dist <= 46.0) & (zz > z_water + 4.5)
             dens = np.where(belt, np.maximum(dens, 0.88), dens)
 
