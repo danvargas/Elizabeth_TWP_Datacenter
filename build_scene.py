@@ -157,7 +157,7 @@ DC_PAD_SIZE = {
 }
 
 BLOOM_YARDS = [
-    (b["name"], b["u"], b["v"], b["len_m"], b["wid_m"], b["rot"], b["rows"], b["cols"])
+    (b["name"], [tuple(pt) for pt in b["yard_uv"]], b["rot"], tuple(b["unit_pitch_m"]))
     for b in LANGAN["bloom"]
 ]
 
@@ -178,6 +178,7 @@ LANDFILL_SPEC = (
 )
 
 BERM_UV_PTS = [tuple(pt) for pt in LANGAN["berm_uv"]]
+PROPERTY_LINE_UV = [tuple(pt) for pt in LANGAN["property_line_uv"]]
 
 ROAD_SPECS = [
     (road["name"], [tuple(pt) for pt in road["uv"]], road["width_m"])
@@ -202,7 +203,35 @@ def compute_balanced_pad_z(cx, cy, sx, sy, rot_deg, bias_cut=0.35):
     # Slight bias toward balanced cut-into-hillside reduces exposed fill embankment height
     return z_mean * (1.0 - bias_cut * 0.25) + min(z_med, z_mean) * (bias_cut * 0.25) - max(0.0, (z_med - z_min) * 0.08)
 
-GRADED_PADS = {}  # name -> dict(cx, cy, hx, hy, rot_deg, z_pad, blend_min, kind)
+def points_in_poly(xx, yy, poly):
+    inside = np.zeros(np.shape(xx), dtype=bool)
+    for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1]):
+        if y0 == y1:
+            continue
+        crosses = (y0 > yy) != (y1 > yy)
+        inside ^= crosses & (xx < (x1 - x0) * (yy - y0) / (y1 - y0) + x0)
+    return inside
+
+def poly_edge_distance(xx, yy, poly):
+    best = np.full(np.shape(xx), np.inf)
+    for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1]):
+        ex, ey = x1 - x0, y1 - y0
+        t = np.clip(((xx - x0) * ex + (yy - y0) * ey) / max(ex * ex + ey * ey, 1e-9), 0.0, 1.0)
+        best = np.minimum(best, np.hypot(xx - (x0 + t * ex), yy - (y0 + t * ey)))
+    return best
+
+def pad_outside_distance(p, xx, yy):
+    """Distance outside a pad edge (0 inside), for rectangular pads and traced polygon yards."""
+    if "poly" in p:
+        return np.where(points_in_poly(xx, yy, p["poly"]), 0.0, poly_edge_distance(xx, yy, p["poly"]))
+    rad = math.radians(p["rot_deg"])
+    ca, sa = math.cos(rad), math.sin(rad)
+    dx, dy = xx - p["cx"], yy - p["cy"]
+    qx = np.maximum(np.abs(dx * ca + dy * sa) - p["hx"], 0.0)
+    qy = np.maximum(np.abs(-dx * sa + dy * ca) - p["hy"], 0.0)
+    return np.sqrt(qx * qx + qy * qy)
+
+GRADED_PADS = {}  # name -> dict(cx, cy, hx, hy, rot_deg, z_pad, blend_min, kind[, poly])
 
 def register_all_graded_pads():
     for name, u, v, rot in DC_BUILDINGS:
@@ -212,13 +241,14 @@ def register_all_graded_pads():
         GRADED_PADS[name] = dict(cx=cx, cy=cy, hx=sx * 0.5, hy=sy * 0.5,
                                  rot_deg=rot, z_pad=z_pad, blend_min=36.0, slope_ratio=3.0, kind="dc")
 
-    for name, u, v, lm, wm, rot, _, _ in BLOOM_YARDS:
-        cx, cy = uv_to_xy(u, v)
-        # Keep the graded pad inside the road clearance proven against the drawn yard.
-        sx, sy = lm + 8.0, wm + 8.0
-        z_pad = compute_balanced_pad_z(cx, cy, sx, sy, rot, bias_cut=0.45)
-        GRADED_PADS[name] = dict(cx=cx, cy=cy, hx=sx * 0.5, hy=sy * 0.5,
-                                 rot_deg=rot, z_pad=z_pad, blend_min=52.0, slope_ratio=3.4, kind="bloom")
+    for name, yard_uv, rot, _ in BLOOM_YARDS:
+        poly = [uv_to_xy(u, v) for u, v in yard_uv]
+        xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+        gx, gy = np.meshgrid(np.arange(min(xs), max(xs), 10.0), np.arange(min(ys), max(ys), 10.0))
+        keep = points_in_poly(gx, gy, poly)
+        zs = np.array([get_natural_elev_xy(x, y) for x, y in zip(gx[keep], gy[keep])])
+        GRADED_PADS[name] = dict(cx=float(gx[keep].mean()), cy=float(gy[keep].mean()), poly=poly,
+                                 rot_deg=rot, z_pad=float(np.median(zs)), blend_min=52.0, slope_ratio=3.4, kind="bloom")
 
     for name, u, v, pl, pw, rot, _ in TURBINE_YARDS:
         cx, cy = uv_to_xy(u, v)
@@ -252,17 +282,7 @@ def build_graded_dem_arrays():
     slope_mask = np.zeros_like(z_nat, dtype=np.float32)
 
     for p in GRADED_PADS.values():
-        rad = math.radians(p["rot_deg"])
-        ca, sa = math.cos(rad), math.sin(rad)
-        dx = xx - p["cx"]
-        dy = yy - p["cy"]
-        # Rotate into pad local coordinates
-        lx =  dx * ca + dy * sa
-        ly = -dx * sa + dy * ca
-        # Rounded-box signed distance outside pad edge
-        qx = np.maximum(np.abs(lx) - p["hx"], 0.0)
-        qy = np.maximum(np.abs(ly) - p["hy"], 0.0)
-        dist = np.sqrt(qx * qx + qy * qy)
+        dist = pad_outside_distance(p, xx, yy)
 
         # Dynamic gentle embankment run proportional to cut/fill height (~3:1 landscaped slope)
         dz_abs = np.abs(z_nat - p["z_pad"])
@@ -1081,13 +1101,18 @@ MAT_HOME_CHIM   = make_pbr_mat("Mat_Home_Chimney",    (0.40, 0.19, 0.14), roughn
 MAT_LANDFILL    = make_pbr_mat("Mat_Landfill_Zone",   (0.42, 0.38, 0.25), roughness=0.95, bump_scale=2.5, bump_strength=0.18)
 
 # Top-down View 3 overlay rings (crisp, vivid, visible ONLY in View 3, no shadows!)
-MAT_RING_100   = make_pbr_mat("Mat_Ring_100ft",     (0.96, 0.16, 0.14), roughness=0.4, emission=(0.96, 0.16, 0.14), emission_strength=3.2)
-MAT_RING_250   = make_pbr_mat("Mat_Ring_250ft",     (0.96, 0.48, 0.10), roughness=0.4, emission=(0.96, 0.48, 0.10), emission_strength=3.0)
-MAT_RING_500   = make_pbr_mat("Mat_Ring_500ft",     (0.96, 0.80, 0.12), roughness=0.4, emission=(0.96, 0.80, 0.12), emission_strength=2.8)
-MAT_RING_1000  = make_pbr_mat("Mat_Ring_1000ft",    (0.16, 0.82, 0.96), roughness=0.4, emission=(0.16, 0.82, 0.96), emission_strength=3.0)
-MAT_RING_1500  = make_pbr_mat("Mat_Ring_1500ft",    (0.70, 0.44, 0.96), roughness=0.4, emission=(0.70, 0.44, 0.96), emission_strength=2.6)
-MAT_BLOOM_RING = make_pbr_mat("Mat_Bloom_ZoneLine", (0.88, 0.18, 0.60), roughness=0.4, emission=(0.88, 0.18, 0.60), emission_strength=2.4)
-MAT_TURB_RING  = make_pbr_mat("Mat_Turb_ZoneLine",  (0.92, 0.34, 0.14), roughness=0.4, emission=(0.92, 0.34, 0.14), emission_strength=2.4)
+# Colors are the sRGB swatches used by the View 3 legend in annotate_renders.py; keep the two in sync.
+def make_overlay_mat(name, srgb):
+    linear = tuple(c / 255 / 12.92 if c / 255 <= 0.04045 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in srgb)
+    return make_pbr_mat(name, (0.0, 0.0, 0.0), roughness=1.0, emission=linear, emission_strength=3.5)
+
+MAT_RING_100   = make_overlay_mat("Mat_Ring_100ft", (245, 45, 38))
+MAT_RING_250   = make_overlay_mat("Mat_Ring_250ft", (245, 125, 28))
+MAT_RING_500   = make_overlay_mat("Mat_Ring_500ft", (245, 205, 35))
+MAT_RING_1000  = make_overlay_mat("Mat_Ring_1000ft", (45, 205, 245))
+MAT_RING_1500  = make_overlay_mat("Mat_Ring_1500ft", (175, 112, 245))
+MAT_BLOOM_RING = make_overlay_mat("Mat_Bloom_ZoneLine", (225, 85, 165))
+MAT_TURB_RING  = make_overlay_mat("Mat_Turb_ZoneLine", (235, 105, 55))
 
 # ------------------------------------------------------------------------------
 # 1. Build Full-Resolution Civil-Graded 3DEP Terrain + Rippled Youghiogheny River
@@ -1665,91 +1690,81 @@ for name, u, v, rot in DC_BUILDINGS:
 # ------------------------------------------------------------------------------
 # 4. Bloom Energy Double-Stack Fuel Cell Yards (~1,685 MW, ~52%)
 # ------------------------------------------------------------------------------
-def build_bloom_yard(prefix, u_c, v_c, len_m, wid_m, rot_deg, n_rows, n_cols):
+def add_polygon_slab(name, poly, z_top, pad_mat, col, depth=2.2):
+    if sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1])) < 0:
+        poly = poly[::-1]
+    bm = bmesh.new()
+    top = [bm.verts.new((x, y, z_top)) for x, y in poly]
+    bot = [bm.verts.new((x, y, z_top - depth)) for x, y in poly]
+    cap = bm.faces.new(top)
+    n = len(poly)
+    for i in range(n):
+        side = bm.faces.new((bot[i], bot[(i + 1) % n], top[(i + 1) % n], top[i]))
+        side.material_index = 1
+    bmesh.ops.triangulate(bm, faces=[cap])
+    mesh = bpy.data.meshes.new(name + "_Mesh")
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(name, mesh)
+    obj.data.materials.append(pad_mat)
+    obj.data.materials.append(MAT_CURB_CONC)
+    link_obj(obj, col)
+    return obj
+
+def build_bloom_yard(prefix, yard_uv, rot_deg, pitch):
+    """Fill the traced Langan yard with fuel-cell enclosures. Unit size and spacing are placeholders."""
     pad = GRADED_PADS[prefix]
-    x, y, z_pad = pad["cx"], pad["cy"], pad["z_pad"]
+    poly, x, y, z_pad = pad["poly"], pad["cx"], pad["cy"], pad["z_pad"]
     rad = math.radians(rot_deg)
     ca, sa = math.cos(rad), math.sin(rad)
 
-    add_finished_pad_slab(prefix + "_Pad", pad, MAT_GRAVEL_PAD, COL_BLOOM)
+    add_polygon_slab(prefix + "_Pad", poly, z_pad, MAT_GRAVEL_PAD, COL_BLOOM)
 
-    # Dark-steel perimeter security curb & fence rail
-    for side in (-1, 1):
-        ox = -sa * side * (wid_m * 0.5 + 7.5)
-        oy =  ca * side * (wid_m * 0.5 + 7.5)
-        add_box(f"{prefix}_CurbY{side}", x + ox, y + oy, z_pad, len_m + 16.0, 1.1, 1.9, rot_deg, MAT_BLOOM_CURB, COL_BLOOM)
-    for side in (-1, 1):
-        ox = ca * side * (len_m * 0.5 + 7.5)
-        oy = sa * side * (len_m * 0.5 + 7.5)
-        add_box(f"{prefix}_CurbX{side}", x + ox, y + oy, z_pad, 1.1, wid_m + 16.0, 1.9, rot_deg, MAT_BLOOM_CURB, COL_BLOOM)
-
-    # View-3-only top-down zone outline (no shadows, floats above trees in ortho view)
-    for side in (-1, 1):
-        ox = -sa * side * (wid_m * 0.5 + 8.5)
-        oy =  ca * side * (wid_m * 0.5 + 8.5)
-        o = add_box(f"{prefix}_MapOutlineY{side}", x + ox, y + oy, z_pad + 18.0, len_m + 18.0, 3.4, 0.5, rot_deg, MAT_BLOOM_RING, COL_RINGS)
-        o.visible_shadow = False
-    for side in (-1, 1):
-        ox = ca * side * (len_m * 0.5 + 8.5)
-        oy = sa * side * (len_m * 0.5 + 8.5)
-        o = add_box(f"{prefix}_MapOutlineX{side}", x + ox, y + oy, z_pad + 18.0, 3.4, wid_m + 18.0, 0.5, rot_deg, MAT_BLOOM_RING, COL_RINGS)
+    # Security curb just inside the yard edge, plus a View-3-only outline floating above the trees.
+    ccw = sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1])) > 0
+    for k, ((x0, y0), (x1, y1)) in enumerate(zip(poly, poly[1:] + poly[:1])):
+        run = math.hypot(x1 - x0, y1 - y0)
+        inward = 1.0 if ccw else -1.0
+        nx, ny = -(y1 - y0) / run * inward, (x1 - x0) / run * inward
+        edge_deg = math.degrees(math.atan2(y1 - y0, x1 - x0))
+        mx, my = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+        add_box(f"{prefix}_Curb{k}", mx + nx * 0.7, my + ny * 0.7, z_pad, run, 1.1, 1.9, edge_deg, MAT_BLOOM_CURB, COL_BLOOM)
+        o = add_box(f"{prefix}_MapOutline{k}", mx, my, z_pad + 18.0, run + 3.4, 3.4, 0.5, edge_deg, MAT_BLOOM_RING, COL_RINGS)
         o.visible_shadow = False
 
-    # Double-stack Bloom Energy modular enclosures + concrete equipment strips + vent bands
-    row_pitch = wid_m / max(n_rows, 1)
-    col_pitch = len_m / max(n_cols, 1)
-    bm_u = bmesh.new()
-    bm_v = bmesh.new()
-    bm_c = bmesh.new()
-    for r in range(n_rows):
-        ly = -wid_m * 0.5 + (r + 0.5) * row_pitch
-        # Concrete equipment strip beneath each row
-        wx_r = x - ly * sa
-        wy_r = y + ly * ca
-        ret_c = bmesh.ops.create_cube(bm_c, size=1.0)
-        for vt in ret_c["verts"]:
-            px, py, pz = vt.co.x * (len_m * 0.96), vt.co.y * (row_pitch * 0.62), (vt.co.z + 0.5) * 0.25
-            vt.co.x = wx_r + px * ca - py * sa
-            vt.co.y = wy_r + px * sa + py * ca
-            vt.co.z = z_pad + pz
+    col_pitch, row_pitch = pitch
+    ux, uy = col_pitch * 0.78, row_pitch * 0.52
+    reach = max(math.hypot(px - x, py - y) for px, py in poly)
+    nc, nr = int(reach / col_pitch) + 1, int(reach / row_pitch) + 1
+    inset = 7.0
+    centers = []
+    for r in range(-nr, nr + 1):
+        for c in range(-nc, nc + 1):
+            lx, ly = c * col_pitch, r * row_pitch
+            corners = [(lx + sx * ux * 0.5, ly + sy * uy * 0.5) for sx in (-1, 0, 1) for sy in (-1, 1)]
+            wxs = np.array([x + px * ca - py * sa for px, py in corners])
+            wys = np.array([y + px * sa + py * ca for px, py in corners])
+            if points_in_poly(wxs, wys, poly).all() and poly_edge_distance(wxs, wys, poly).min() >= inset:
+                centers.append((x + lx * ca - ly * sa, y + lx * sa + ly * ca))
+    print(f"[Bloom] {prefix}: {len(centers)} placeholder enclosures")
 
-        for c in range(n_cols):
-            lx = -len_m * 0.5 + (c + 0.5) * col_pitch
-            wx = x + lx * ca - ly * sa
-            wy = y + lx * sa + ly * ca
-            ux = col_pitch * 0.78
-            uy = row_pitch * 0.52
-            ret = bmesh.ops.create_cube(bm_u, size=1.0)
-            for vt in ret["verts"]:
-                px, py, pz = vt.co.x * ux, vt.co.y * uy, (vt.co.z + 0.5) * BLOOM_UNIT_H_M
-                vt.co.x = wx + px * ca - py * sa
-                vt.co.y = wy + px * sa + py * ca
-                vt.co.z = z_pad + 0.22 + pz
-            # Dark mid-seam louver strip separating lower & upper Bloom stack
-            ret2 = bmesh.ops.create_cube(bm_v, size=1.0)
-            for vt in ret2["verts"]:
-                px, py, pz = vt.co.x * (ux + 0.16), vt.co.y * (uy + 0.16), (vt.co.z + 0.5) * 0.55
-                vt.co.x = wx + px * ca - py * sa
-                vt.co.y = wy + px * sa + py * ca
-                vt.co.z = z_pad + 0.22 + BLOOM_UNIT_H_M * 0.48 + pz
+    def add_units(sfx, sx, sy, z0, height, mat):
+        bm = bmesh.new()
+        for wx, wy in centers:
+            for vt in bmesh.ops.create_cube(bm, size=1.0)["verts"]:
+                px, py, pz = vt.co.x * sx, vt.co.y * sy, (vt.co.z + 0.5) * height
+                vt.co = (wx + px * ca - py * sa, wy + px * sa + py * ca, z0 + pz)
+        mesh = bpy.data.meshes.new(prefix + sfx + "_Mesh")
+        bm.to_mesh(mesh)
+        bm.free()
+        obj = bpy.data.objects.new(prefix + sfx, mesh)
+        obj.data.materials.append(mat)
+        link_obj(obj, COL_BLOOM)
 
-    for sfx, bmm, mat in [("_ConcStrips", bm_c, MAT_PAD_CONC),
-                          ("_Units", bm_u, MAT_BLOOM_BODY),
-                          ("_Vents", bm_v, MAT_BLOOM_VENT)]:
-        m = bpy.data.meshes.new(prefix + sfx + "_Mesh")
-        bmm.to_mesh(m)
-        bmm.free()
-        o = bpy.data.objects.new(prefix + sfx, m)
-        o.data.materials.append(mat)
-        link_obj(o, COL_BLOOM)
-
-    # Switchgear / inverter skids along eastern service edge
-    for k in range(4):
-        lx = -len_m * 0.36 + k * (len_m * 0.24)
-        ly = wid_m * 0.5 + 3.2
-        wx = x + lx * ca - ly * sa
-        wy = y + lx * sa + ly * ca
-        add_box(f"{prefix}_Switchgear_{k+1}", wx, wy, z_pad, 16.0, 5.5, 4.0, rot_deg, MAT_SWITCHGEAR, COL_BLOOM)
+    add_units("_ConcStrips", col_pitch * 0.96, row_pitch * 0.62, z_pad, 0.25, MAT_PAD_CONC)
+    add_units("_Units", ux, uy, z_pad + 0.22, BLOOM_UNIT_H_M, MAT_BLOOM_BODY)
+    # Dark louver band between the lower and upper stack
+    add_units("_Vents", ux + 0.16, uy + 0.16, z_pad + 0.22 + BLOOM_UNIT_H_M * 0.48, 0.55, MAT_BLOOM_VENT)
 
 for spec in BLOOM_YARDS:
     build_bloom_yard(*spec)
@@ -2244,15 +2259,7 @@ def build_berm_and_gn_forest():
 
     # Mask out all graded pads (+12m clearance), while BOOSTING screening trees along outer cut/fill embankment toes!
     for p in GRADED_PADS.values():
-        rad = math.radians(p["rot_deg"])
-        ca, sa = math.cos(rad), math.sin(rad)
-        dx = xx - p["cx"]
-        dy = yy - p["cy"]
-        lx =  dx * ca + dy * sa
-        ly = -dx * sa + dy * ca
-        qx = np.maximum(np.abs(lx) - p["hx"], 0.0)
-        qy = np.maximum(np.abs(ly) - p["hy"], 0.0)
-        dist = np.sqrt(qx * qx + qy * qy)
+        dist = pad_outside_distance(p, xx, yy)
         # Clear pad interior + perimeter service aisle
         dens = np.where(dist < 13.0, 0.0, dens)
         # Lush screening tree belt along outer graded embankment slopes (softens transitions in View 2 & View 4!)
@@ -2557,9 +2564,7 @@ build_terrain_ring("Ring_500ft_Zone",       RING_CENTER_U, RING_CENTER_V,  500.0
 build_terrain_ring("Ring_1000ft_NoiseMax",  RING_CENTER_U, RING_CENTER_V, 1000.0, 9.6, MAT_RING_1000)
 build_terrain_ring("Ring_1500ft_LanganBuf", RING_CENTER_U, RING_CENTER_V, 1500.0, 8.6, MAT_RING_1500)
 
-build_ribbon("Western_100ft_Property_Setback", [
-    (0.355, 0.270), (0.335, 0.360), (0.305, 0.445), (0.255, 0.535), (0.265, 0.625), (0.330, 0.720)
-], 6.8, 22.0, MAT_RING_100, COL_RINGS, cast_shadow=False)
+build_ribbon("Western_Property_Line", PROPERTY_LINE_UV, 6.8, 22.0, MAT_RING_100, COL_RINGS, cast_shadow=False)
 
 # ------------------------------------------------------------------------------
 # 10. Cameras (Exact Community Package Framing)

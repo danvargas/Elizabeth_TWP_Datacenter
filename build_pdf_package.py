@@ -147,7 +147,7 @@ def make_cover_page(hero_path):
     # Bottom Index Strip showing the 4 included 4K plates
     iy = 1585
     d.rounded_rectangle([140, iy, W - 140, iy + 390], radius=22, fill=CARD_ALT, outline=BORDER, width=3)
-    d.text((194, iy + 34), "INCLUDED 4K UHD PLATES (3840 × 2160  |  CYCLES METALRT 128 SAMPLES)", font=f_h2, fill=WHITE)
+    d.text((194, iy + 34), "INCLUDED 4K UHD PLATES (3840 × 2160  |  RENDERED IN BLENDER CYCLES)", font=f_h2, fill=WHITE)
     plates = [
         ("PLATE 1  (Page 2)", "Aerial 3D Overview",            "SW drone vantage across Youghiogheny River horseshoe & full campus", BLUE_ACC),
         ("PLATE 2  (Page 3)", "Community Sightline View",      "Western ridge homes (Mount Vernon) looking ESE over 10-ft berm",   GREEN_ACC),
