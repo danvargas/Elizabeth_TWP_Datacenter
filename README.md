@@ -2,7 +2,7 @@
 
 Private project files for the Henderson Road (Fiore Property) data center concept in Elizabeth Township, Allegheny County, PA.
 
-These images are community illustrations. Building heights, tree heights, and the distance rings are placeholders until final CAD, survey, and acoustic data arrive. They are not stamped engineering or zoning filings.
+These images are community illustrations. Data center building height is 65 ft, confirmed by the developer on December 28, 2026. Tree heights, engine-hall heights, and the distance rings remain placeholders until final CAD, survey, and acoustic data arrive. They are not stamped engineering or zoning filings.
 
 ## What is in this repo
 
@@ -19,9 +19,21 @@ These images are community illustrations. Building heights, tree heights, and th
 ## Current renders
 
 1. `renders/01_aerial_overview_hq.png` — aerial overview of the campus
-2. `renders/02_nearest_home_sightline_hq.png` — view from the nearest western ridge homes
+2. `renders/02_nearest_home_sightline_hq.png` — view from 701 Railroad Street, the closest home to a data center building
 3. `renders/03_noise_contours_topdown_hq.png` — top-down plan with illustrative distance rings
 4. `renders/04_power_and_berm_closeup_hq.png` — power yards, data halls, and the berm
+
+## Power equipment assumptions
+
+Updated December 28, 2026 from the developer's notes.
+
+| Item | From the developer | Placeholder used in the model |
+| --- | --- | --- |
+| Fuel cells | Stacked 3 high, outdoors, not in buildings | About 28 ft tall, using Bloom's published stackable 325 kW unit (34'2" x 4'6" x 9'3") |
+| Engines | Natural gas engines inside buildings, 3 levels proposed | 60 ft halls and 90 ft stacks: 20 ft per level and stacks 30 ft above the roof, as in West Virginia air permit R14-0042 for the same Caterpillar G3520K engine |
+| Data center buildings | 65 ft building height | 65 ft shell. Rooftop chillers are shown above the roof and are not part of the confirmed building height |
+
+Building sizes, stack count, and equipment spacing are also placeholders until Langan and the equipment suppliers provide drawings.
 
 ## Open the scene
 

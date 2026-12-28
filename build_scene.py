@@ -17,7 +17,7 @@ from mathutils import Vector, Matrix, Euler
 # Sources:
 #   - USGS 3DEP Elevation DEM (float32, EPSG:3857, smoothly civil-graded)
 #   - ESRI World Imagery 4K Satellite Tile (4096x2909, EPSG:3857)
-#   - OpenStreetMap residential footprints (534 western/southern homes)
+#   - OpenStreetMap residential footprints (western, southern, Oak Drive, and north-bank homes)
 #   - Langan Dec 21/22, 2026 Henderson Road Data Center Concept Plan (14 bldgs)
 #
 # CLI usage (optional flags after `--`):
@@ -41,7 +41,7 @@ FT_TO_M = 0.3048
 # PLACEHOLDER HEIGHTS (keep labeled until Langan provides final CAD/survey data)
 DC_LEN_M            = 168.0                 # 154,655 sf baseplate / 309,310 sf 2-story
 DC_WID_M            = 86.0
-DC_HEIGHT_M         = 45.0 * FT_TO_M        # 45 ft PLACEHOLDER (+ ~10 ft rooftop chillers)
+DC_HEIGHT_M         = 65.0 * FT_TO_M        # 65 ft confirmed by Tim Hendricks, Dec 28 2026
 # Fuel cells: stacked 3 high in the open (Tim Hendricks, Dec 28 2026). Unit size is Bloom's published
 # stackable 325 kW Energy Server 6.5: 34'2" x 4'6" x 9'3". Spacing is a PLACEHOLDER.
 BLOOM_LEVELS        = 3
@@ -90,6 +90,13 @@ def parse_cli_args():
     return opts
 
 CLI = parse_cli_args()
+
+def modeled_home(u, v):
+    """Neighborhoods shown in the community model, including the closest homes."""
+    in_west = 0.14 <= u <= 0.42 and 0.24 <= v <= 0.68
+    in_south = 0.33 <= u <= 0.46 and 0.72 <= v <= 0.94
+    in_north = 0.30 <= u <= 0.43 and 0.11 <= v <= 0.24
+    return in_west or in_south or in_north
 
 # ------------------------------------------------------------------------------
 # Load USGS 3DEP DEM, Site Metadata, and OSM Residential Buildings
@@ -273,6 +280,162 @@ def register_all_graded_pads():
 
 register_all_graded_pads()
 
+ROAD_MAX_GRADE = 0.08
+ROAD_FLAT_HALF_M = 5.6
+ROAD_BLEND_M = 16.0
+ROAD_BED_DROP_M = 0.18
+
+def _sample_elev_array(grid, u, v):
+    u = max(0.0, min(1.0, float(u)))
+    v = max(0.0, min(1.0, float(v)))
+    fx = u * (grid.shape[1] - 1)
+    fy = v * (grid.shape[0] - 1)
+    x0, y0 = int(math.floor(fx)), int(math.floor(fy))
+    x1, y1 = min(x0 + 1, grid.shape[1] - 1), min(y0 + 1, grid.shape[0] - 1)
+    dx, dy = fx - x0, fy - y0
+    return (float(grid[y0, x0]) * (1.0 - dx) * (1.0 - dy) +
+            float(grid[y0, x1]) * dx * (1.0 - dy) +
+            float(grid[y1, x0]) * (1.0 - dx) * dy +
+            float(grid[y1, x1]) * dx * dy)
+
+def _densify_xy(xy_pts, step_m):
+    dense = []
+    for i in range(len(xy_pts) - 1):
+        x0, y0 = xy_pts[i]
+        x1, y1 = xy_pts[i + 1]
+        dist = math.hypot(x1 - x0, y1 - y0)
+        steps = max(1, int(math.ceil(dist / step_m)))
+        for s in range(steps):
+            t = s / steps
+            dense.append((x0 + (x1 - x0) * t, y0 + (y1 - y0) * t))
+    dense.append(xy_pts[-1])
+    return dense
+
+def _smooth_values(values, passes=4):
+    out = list(values)
+    for _ in range(passes):
+        nxt = out[:]
+        for i in range(1, len(out) - 1):
+            nxt[i] = 0.25 * out[i - 1] + 0.50 * out[i] + 0.25 * out[i + 1]
+        out = nxt
+    return out
+
+def _limit_grade(xy_pts, zs, max_grade):
+    out = list(zs)
+    for _ in range(3):
+        for i in range(1, len(out)):
+            dist = math.hypot(xy_pts[i][0] - xy_pts[i - 1][0], xy_pts[i][1] - xy_pts[i - 1][1]) or 1.0
+            lim = max_grade * dist
+            out[i] = min(max(out[i], out[i - 1] - lim), out[i - 1] + lim)
+        for i in range(len(out) - 2, -1, -1):
+            dist = math.hypot(xy_pts[i + 1][0] - xy_pts[i][0], xy_pts[i + 1][1] - xy_pts[i][1]) or 1.0
+            lim = max_grade * dist
+            out[i] = min(max(out[i], out[i + 1] - lim), out[i + 1] + lim)
+    return out
+
+def build_road_profiles(z_abs):
+    """Smoothed, grade-limited centerline profiles that meet at shared junctions."""
+    profiles = []
+    for name, uv_pts, width in ROAD_SPECS:
+        xy = [uv_to_xy(u, v) for u, v in uv_pts]
+        dense = _densify_xy(xy, 5.0)
+        zs = []
+        for x, y in dense:
+            u, v = xy_to_uv(x, y)
+            zs.append(_sample_elev_array(z_abs, u, v))
+        zs = _limit_grade(dense, _smooth_values(zs, passes=5), ROAD_MAX_GRADE)
+        profiles.append({"name": name, "xy": dense, "z": zs, "width": width})
+
+    ends = []
+    for pi, prof in enumerate(profiles):
+        ends.append((pi, 0, prof["xy"][0]))
+        ends.append((pi, -1, prof["xy"][-1]))
+
+    used = [False] * len(ends)
+    for i, end in enumerate(ends):
+        if used[i]:
+            continue
+        cluster = [i]
+        for j in range(i + 1, len(ends)):
+            if math.hypot(end[2][0] - ends[j][2][0], end[2][1] - ends[j][2][1]) <= 8.0:
+                cluster.append(j)
+        if len(cluster) < 2:
+            continue
+        z_vals = []
+        for k in cluster:
+            pi, idx, _ = ends[k]
+            z_vals.append(profiles[pi]["z"][idx])
+            used[k] = True
+        z_meet = sum(z_vals) / len(z_vals)
+        for k in cluster:
+            pi, idx, _ = ends[k]
+            prof = profiles[pi]
+            delta = z_meet - prof["z"][idx]
+            # Ease the junction elevation back into the road over about 40 m.
+            span = 0.0
+            order = range(len(prof["z"])) if idx == 0 else range(len(prof["z"]) - 1, -1, -1)
+            prev = None
+            for n in order:
+                if prev is not None:
+                    span += math.hypot(prof["xy"][n][0] - prev[0], prof["xy"][n][1] - prev[1])
+                fade = max(0.0, 1.0 - span / 40.0)
+                prof["z"][n] += delta * fade
+                prev = prof["xy"][n]
+            prof["z"] = _limit_grade(prof["xy"], prof["z"], ROAD_MAX_GRADE)
+    return profiles
+
+def grade_road_corridors(z_abs, xx, yy, slope_mask):
+    """Cut a continuous road bed so terrain cannot hide the campus pavement."""
+    profiles = build_road_profiles(z_abs)
+    sx, sy, sz = [], [], []
+    for prof in profiles:
+        for (x, y), z in zip(prof["xy"], prof["z"]):
+            sx.append(x)
+            sy.append(y)
+            sz.append(z)
+    sx = np.asarray(sx, dtype=np.float32)
+    sy = np.asarray(sy, dtype=np.float32)
+    sz = np.asarray(sz, dtype=np.float32)
+
+    pad_lock = np.zeros(z_abs.shape, dtype=bool)
+    for pad in GRADED_PADS.values():
+        pad_lock |= pad_outside_distance(pad, xx, yy) <= 1.0
+
+    out = z_abs.copy()
+    max_grade = 0.0
+    for prof in profiles:
+        for i in range(1, len(prof["z"])):
+            dist = math.hypot(prof["xy"][i][0] - prof["xy"][i - 1][0], prof["xy"][i][1] - prof["xy"][i - 1][1]) or 1.0
+            max_grade = max(max_grade, abs(prof["z"][i] - prof["z"][i - 1]) / dist)
+
+    rows = z_abs.shape[0]
+    chunk = 24
+    for r0 in range(0, rows, chunk):
+        r1 = min(rows, r0 + chunk)
+        dx = xx[r0:r1, :, None] - sx[None, None, :]
+        dy = yy[r0:r1, :, None] - sy[None, None, :]
+        d2 = dx * dx + dy * dy
+        nearest = np.argmin(d2, axis=2)
+        dist = np.sqrt(np.min(d2, axis=2))
+        target = sz[nearest] - ROAD_BED_DROP_M
+        lock = pad_lock[r0:r1]
+        flat = (dist <= ROAD_FLAT_HALF_M) & ~lock
+        blend = (dist > ROAD_FLAT_HALF_M) & (dist < ROAD_BLEND_M) & ~lock
+        t = np.clip((dist - ROAD_FLAT_HALF_M) / (ROAD_BLEND_M - ROAD_FLAT_HALF_M), 0.0, 1.0)
+        fade = 1.0 - (t * t * (3.0 - 2.0 * t))
+        chunk_z = out[r0:r1]
+        chunk_z = np.where(flat, target, chunk_z)
+        chunk_z = np.where(blend, chunk_z * (1.0 - fade) + target * fade, chunk_z)
+        out[r0:r1] = chunk_z
+        cut = np.abs(chunk_z - z_abs[r0:r1])
+        slope_mask[r0:r1] = np.maximum(
+            slope_mask[r0:r1],
+            np.where((~lock) & (dist < ROAD_BLEND_M) & (cut > 0.8), np.clip(cut / 4.0, 0.0, 1.0), 0.0),
+        )
+
+    print(f"[Roads] Graded {len(profiles)} centerlines into one bed, max grade {max_grade * 100:.1f}%", flush=True)
+    return out.astype(np.float32), profiles
+
 def build_graded_dem_arrays():
     """Smoothly grade DEM_NATURAL around every pad with C2 quintic embankments (zero cliff cutoffs)."""
     u_vec = np.linspace(0.0, 1.0, DEM_W, dtype=np.float32)
@@ -325,9 +488,11 @@ def build_graded_dem_arrays():
     on_slope = (max_w > 0.02) & (max_w < 0.98)
     z_graded = np.where(on_slope, z_graded * 0.45 + z_smooth * 0.55, z_graded)
 
-    return (z_graded + Z_BASE).astype(np.float32), slope_mask.astype(np.float32)
+    z_abs = (z_graded + Z_BASE).astype(np.float32)
+    z_abs, profiles = grade_road_corridors(z_abs, xx, yy, slope_mask)
+    return z_abs, slope_mask.astype(np.float32), profiles
 
-DEM, GRADED_SLOPE_MASK = build_graded_dem_arrays()
+DEM, GRADED_SLOPE_MASK, ROAD_PROFILES = build_graded_dem_arrays()
 
 def get_elev_m(u, v):
     return sample_dem_grid(DEM, u, v)
@@ -821,9 +986,9 @@ def make_asphalt_road_pbr(name):
     # Base dark asphalt color with slight wear mottling
     cr_asph = nt.nodes.new("ShaderNodeValToRGB")
     cr_asph.color_ramp.elements[0].position = 0.25
-    cr_asph.color_ramp.elements[0].color = (0.065, 0.070, 0.076, 1.0)
+    cr_asph.color_ramp.elements[0].color = (0.105, 0.108, 0.112, 1.0)
     cr_asph.color_ramp.elements[1].position = 0.78
-    cr_asph.color_ramp.elements[1].color = (0.125, 0.130, 0.136, 1.0)
+    cr_asph.color_ramp.elements[1].color = (0.175, 0.178, 0.182, 1.0)
     nt.links.new(n_wear.outputs["Fac"], cr_asph.inputs["Fac"])
 
     # Lane striping color ramp along UV.x (0..1)
@@ -1126,7 +1291,7 @@ MAT_ENGINE_RING  = make_overlay_mat("Mat_Engine_ZoneLine", (235, 105, 55))
 # 1. Build Full-Resolution Civil-Graded 3DEP Terrain + Rippled Youghiogheny River
 # ------------------------------------------------------------------------------
 def build_terrain_and_river():
-    nx, ny = 540, 384  # High-res terrain capturing smooth civil cut/fill embankments cleanly
+    nx, ny = 1080, 768  # Finer terrain so the road bed stays visible between mesh samples
     bm = bmesh.new()
     verts_grid = []
     slope_vals = []
@@ -1425,15 +1590,17 @@ def add_cylinder(name, cx, cy, z_bottom, radius, height, mat, col, segs=24, tape
 def build_road_with_curbs(name, uv_pts, width_m, mat, col):
     """Terrain-conforming asphalt road with proper lane-striping UVs and raised concrete curbs."""
     xy_pts = [uv_to_xy(u, v) for u, v in uv_pts]
-    dense = []
-    for i in range(len(xy_pts) - 1):
-        p0 = Vector((xy_pts[i][0], xy_pts[i][1]))
-        p1 = Vector((xy_pts[i + 1][0], xy_pts[i + 1][1]))
-        steps = max(2, int((p1 - p0).length / 10.0))
-        for s in range(steps):
-            p = p0.lerp(p1, s / steps)
-            dense.append((p.x, p.y))
-    dense.append(xy_pts[-1])
+    # Overlap neighboring segments so joints do not open into gaps.
+    if len(xy_pts) >= 2:
+        x0, y0 = xy_pts[0]
+        x1, y1 = xy_pts[1]
+        d0 = math.hypot(x1 - x0, y1 - y0) or 1.0
+        xy_pts[0] = (x0 - 4.5 * (x1 - x0) / d0, y0 - 4.5 * (y1 - y0) / d0)
+        xa, ya = xy_pts[-2]
+        xb, yb = xy_pts[-1]
+        d1 = math.hypot(xb - xa, yb - ya) or 1.0
+        xy_pts[-1] = (xb + 4.5 * (xb - xa) / d1, yb + 4.5 * (yb - ya) / d1)
+    dense = _densify_xy(xy_pts, 4.0)
 
     bm = bmesh.new()
     uv_layer = bm.loops.layers.uv.new("UVMap")
@@ -1468,7 +1635,8 @@ def build_road_with_curbs(name, uv_pts, width_m, mat, col):
             wx, wy = px + nx * off, py + ny * off
             z_g = get_elev_xy(wx, wy)
             # Blend center crown with local terrain so road stays smooth across cross-slopes
-            wz = (zc * 0.55 + z_g * 0.45) + dz if abs(off) <= hw + cw else z_g + dz
+            # The corridor is already graded flat, so the deck stays a fixed height above the bed.
+            wz = zc + dz + 0.10 if abs(off) <= hw + cw else z_g + dz
             ring.append(bm.verts.new((wx, wy, wz)))
         rings.append(ring)
 
@@ -1599,6 +1767,58 @@ add_engine_yard_surface("PowerGen_NE_Yard", ENGINE_YARD_UV, MAT_BERM_GRASS, COL_
 
 for rname, rpts, rwid in ROAD_SPECS:
     build_road_with_curbs(rname, rpts, rwid, MAT_ASPHALT, COL_ROADS)
+
+def add_road_junction_patches(col):
+    """Fill every shared road joint with one asphalt pad so the network reads as continuous."""
+    ends = []
+    for name, uv_pts, width in ROAD_SPECS:
+        xy = [uv_to_xy(u, v) for u, v in uv_pts]
+        ends.append((xy[0][0], xy[0][1], width))
+        ends.append((xy[-1][0], xy[-1][1], width))
+
+    joints = []
+    for i, (x, y, width) in enumerate(ends):
+        hits = 1
+        for j, (ox, oy, _) in enumerate(ends):
+            if i != j and math.hypot(x - ox, y - oy) <= 8.0:
+                hits += 1
+        # Also catch a road that ends on the middle of another road.
+        if hits < 2:
+            for name, uv_pts, _ in ROAD_SPECS:
+                xy = [uv_to_xy(u, v) for u, v in uv_pts]
+                for a, b in zip(xy, xy[1:]):
+                    vx, vy = b[0] - a[0], b[1] - a[1]
+                    L2 = vx * vx + vy * vy or 1.0
+                    t = max(0.0, min(1.0, ((x - a[0]) * vx + (y - a[1]) * vy) / L2))
+                    if 0.02 < t < 0.98 and math.hypot(x - (a[0] + t * vx), y - (a[1] + t * vy)) <= 6.0:
+                        hits += 1
+                        break
+                if hits >= 2:
+                    break
+        if hits >= 2 and all(math.hypot(x - jx, y - jy) > 6.0 for jx, jy, _ in joints):
+            joints.append((x, y, width))
+
+    for idx, (x, y, width) in enumerate(joints):
+        radius = width * 0.72
+        z = get_elev_xy(x, y) + 0.52
+        bm = bmesh.new()
+        center = bm.verts.new((x, y, z))
+        ring = []
+        for k in range(20):
+            ang = (k / 20.0) * math.tau
+            ring.append(bm.verts.new((x + math.cos(ang) * radius, y + math.sin(ang) * radius, z)))
+        for k in range(20):
+            face = bm.faces.new((center, ring[k], ring[(k + 1) % 20]))
+            face.smooth = True
+        mesh = bpy.data.meshes.new(f"RoadJoint_{idx:02d}_Mesh")
+        bm.to_mesh(mesh)
+        bm.free()
+        obj = bpy.data.objects.new(f"RoadJoint_{idx:02d}", mesh)
+        obj.data.materials.append(MAT_ASPHALT)
+        link_obj(obj, col)
+    print(f"[Roads] Added {len(joints)} junction patches", flush=True)
+
+add_road_junction_patches(COL_ROADS)
 
 # ------------------------------------------------------------------------------
 # 3. 14 Langan Two-Story Data Center Buildings (Detailed Architectural Metal)
@@ -2232,7 +2452,7 @@ def build_berm_and_gn_forest():
     home_xy = []
     for b in OSM_BLDGS:
         u, v = b["u"], b["v"]
-        if (0.14 <= u <= 0.36 and 0.24 <= v <= 0.68) or (0.33 <= u <= 0.46 and 0.72 <= v <= 0.94):
+        if modeled_home(u, v):
             home_xy.append(uv_to_xy(u, v))
     home_xy = np.array(home_xy, dtype=np.float32) if home_xy else np.zeros((0, 2), dtype=np.float32)
 
@@ -2432,9 +2652,7 @@ def build_nearby_homes():
 
     for b in OSM_BLDGS:
         u, v = b["u"], b["v"]
-        in_west  = (0.14 <= u <= 0.36 and 0.24 <= v <= 0.68)
-        in_south = (0.33 <= u <= 0.46 and 0.72 <= v <= 0.94)
-        if not (in_west or in_south):
+        if not modeled_home(u, v):
             continue
         x, y = uv_to_xy(u, v)
         z = get_elev_m(u, v)
@@ -2481,7 +2699,8 @@ def build_nearby_homes():
                 vt.co.z = z + sh * 0.7 + (vt.co.z + 0.5) * (ridge_h + 1.9)
 
         # Detailed multi-window facades + white trim + attached garage/porch for foreground western ridge homes
-        if 0.24 <= u <= 0.355 and 0.28 <= v <= 0.58:
+        near_sightline = (0.24 <= u <= 0.355 and 0.28 <= v <= 0.58) or (0.37 <= u <= 0.42 and 0.15 <= v <= 0.22)
+        if near_sightline:
             for story_z in (z + 2.3, z + sh - 1.55):
                 for wx_f in (-0.30, 0.0, 0.30):
                     for side in (-1, 1):
@@ -2614,15 +2833,16 @@ cam1 = make_camera("Cam_01_Aerial_Overview",
                    (cx_site + 55.0, cy_site + 15.0, cz_site),
                    lens_mm=36.0)
 
-# Cam 2: Nearest Home Sightline (Western Ridge looking ESE over 10-ft berm & trees)
-c2_x, c2_y = uv_to_xy(0.298, 0.376)
-c2_z = get_elev_m(0.298, 0.376)
-t2_x, t2_y = uv_to_xy(0.525, 0.440)
-t2_z = get_elev_m(0.525, 0.440)
+# Cam 2: Nearest home to a data center building.
+# 701 Railroad Street, north bank of the Youghiogheny, is 1,574 ft from the DC_02 wall.
+c2_x, c2_y = uv_to_xy(0.400, 0.176)
+c2_z = get_elev_m(0.400, 0.176)
+t2_x, t2_y = uv_to_xy(0.514, 0.303)
+t2_z = get_elev_m(0.514, 0.303)
 cam2 = make_camera("Cam_02_Nearest_Home_Sightline",
-                   (c2_x, c2_y, c2_z + 12.2),
-                   (t2_x, t2_y, t2_z + 8.5),
-                   lens_mm=32.0)
+                   (c2_x, c2_y, c2_z + 17.5),
+                   (t2_x, t2_y, t2_z + 14.0),
+                   lens_mm=34.0)
 
 # Cam 3: Georeferenced Top-Down Orthographic Map View
 c3_x, c3_y = uv_to_xy(0.51, 0.47)
@@ -2676,7 +2896,7 @@ def export_twinmotion_assets():
     )
     print(f"[Export] GLB saved ({os.path.getsize(glb_path) / (1024*1024):.1f} MB)")
 
-    # 2. Clean .fbx for Twinmotion (site terrain, river, roads, buildings, power yards, berm, 534 OSM homes & cameras;
+    # 2. Clean .fbx for Twinmotion (site terrain, river, roads, buildings, power yards, berm, OSM homes & cameras;
     #    hide GN scatter forest emitter during FBX export so Twinmotion can cleanly paint native SpeedTree forest
     #    without a massive unrealized/exploded mesh, while keeping the 10-ft berm earthwork intact!)
     prev_forest_vp = FOREST_OBJ.hide_viewport
