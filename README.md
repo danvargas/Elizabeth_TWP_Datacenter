@@ -10,7 +10,9 @@ These images are community illustrations. Building heights, tree heights, and th
 - `elizabeth_twp_datacenter.blend` — the Blender scene
 - `build_scene.py` — rebuilds the scene from the map data
 - `annotate_renders.py` — adds titles, callouts, and footers to the raw renders
-- `gis/` — elevation, satellite imagery, and nearby building locations
+- `gis/` — elevation, satellite imagery, nearby building locations, and the traced Langan layout
+- `gis/langan_layout.json` — data-center pads, Bloom yards, power areas, the engine yard, the berm, and campus roads traced from the Langan concept sketch
+- `render_flythrough.py`, `annotate_flythrough.py`, `build_pdf_package.py` — optional flythrough and PDF helpers
 - `inputs/` — concept sketches and the township letter used as source material
 - `CURSOR_HANDOFF.md` — the original handoff notes, including placeholder values and next steps
 
@@ -26,4 +28,6 @@ These images are community illustrations. Building heights, tree heights, and th
 1. Install Blender 4.3 or newer.
 2. Open `elizabeth_twp_datacenter.blend`.
 
-To rebuild the scene from the scripts, run `build_scene.py` inside Blender. The scripts read files from this folder, so keep the folder layout unchanged.
+To rebuild the scene from the scripts, run `build_scene.py` inside Blender. The scripts read files from this project folder, including on a Mac, so keep the folder layout unchanged.
+
+The layout in `gis/langan_layout.json` follows the Langan concept sketch. Campus roads stay clear of the data-center pads, equipment yards, Bloom yards, power buildings, the engine-hall pad, and the 10-foot berm. The Blender file, the four stills in `renders/`, the Twinmotion exports in `exports/`, and `Henderson_Road_Data_Center_3D_Visuals_Package.pdf` were rebuilt from that layout.

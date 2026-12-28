@@ -4,64 +4,120 @@ import json
 import math
 import os
 import random
+import sys
+import time
 import numpy as np
-from mathutils import Vector
+from mathutils import Vector, Matrix, Euler
 
 # ==============================================================================
-# Elizabeth Township (Henderson Road / Fiore Property) HQ Architectural 3D Scene
-# 2K QHD (2560x1440) | Cycles CPU 96 samples | Nishita Golden-Hour + Mist Haze
+# Elizabeth Township (Henderson Road / Fiore Property) Photorealistic 4K 3D Scene
+# 4K UHD (3840x2160) | Cycles Apple Silicon Metal GPU + MetalRT Hardware RT
+# (Automatic CPU + OpenImageDenoise fallback on non-GPU hosts)
+#
 # Sources:
-#   - USGS 3DEP Elevation DEM (float32, EPSG:3857, smoothed)
+#   - USGS 3DEP Elevation DEM (float32, EPSG:3857, smoothly civil-graded)
 #   - ESRI World Imagery 4K Satellite Tile (4096x2909, EPSG:3857)
 #   - OpenStreetMap residential footprints (534 western/southern homes)
 #   - Langan Dec 21/22, 2026 Henderson Road Data Center Concept Plan (14 bldgs)
+#
+# CLI usage (optional flags after `--`):
+#   blender -b -P build_scene.py
+#   blender -b -P build_scene.py -- --samples 128 --res 3840x2160 --views 1,2,3,4
 # ==============================================================================
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-GIS_DIR = os.path.join(BASE_DIR, "gis")
+# Portable workspace paths (works identically on macOS M3 Pro & Linux)
+BASE_DIR   = os.path.dirname(os.path.abspath(__file__))
+GIS_DIR    = os.path.join(BASE_DIR, "gis")
 RENDER_DIR = os.path.join(BASE_DIR, "renders")
+EXPORT_DIR = os.path.join(BASE_DIR, "exports")
 os.makedirs(RENDER_DIR, exist_ok=True)
+os.makedirs(EXPORT_DIR, exist_ok=True)
 
+# ------------------------------------------------------------------------------
+# Verified Langan Concept Specs & Placeholder Parameters (Swap when CAD arrives)
+# ------------------------------------------------------------------------------
+FT_TO_M = 0.3048
+
+# PLACEHOLDER HEIGHTS (keep labeled until Langan provides final CAD/survey data)
+DC_LEN_M            = 168.0                 # 154,655 sf baseplate / 309,310 sf 2-story
+DC_WID_M            = 86.0
+DC_HEIGHT_M         = 45.0 * FT_TO_M        # 45 ft PLACEHOLDER (+ ~10 ft rooftop chillers)
+BLOOM_UNIT_H_M      = 14.0 * FT_TO_M        # 14 ft PLACEHOLDER double-stack height
+TURBINE_HALL_H_M    = 65.0 * FT_TO_M        # 65 ft PLACEHOLDER acoustic hall
+TURBINE_STACK_H_M   = 110.0 * FT_TO_M       # 110 ft PLACEHOLDER exhaust stacks
+BERM_HEIGHT_M       = 10.0 * FT_TO_M        # 10 ft EXACT LANGAN SPEC
+BERM_HALF_BASE_M    = 50.0 * FT_TO_M        # +/- 100 ft wide EXACT LANGAN SPEC
+BERM_HALF_CREST_M   = 11.0 * FT_TO_M
+BERM_TREE_MIN_H_M   = 25.0 * FT_TO_M        # 25-34 ft PLACEHOLDER screening trees
+BERM_TREE_MAX_H_M   = 34.0 * FT_TO_M
+
+# Parse optional CLI arguments after `--`
+def parse_cli_args():
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    opts = {
+        "samples": None,          # Auto: 128 on Metal/GPU, 64 on CPU fallback
+        "res_x": 3840,
+        "res_y": 2160,
+        "views": [1, 2, 3, 4],
+        "skip_render": False,
+        "skip_export": False,
+    }
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--samples" and i + 1 < len(argv):
+            opts["samples"] = int(argv[i + 1]); i += 2
+        elif a == "--res" and i + 1 < len(argv):
+            w, h = argv[i + 1].lower().split("x")
+            opts["res_x"], opts["res_y"] = int(w), int(h); i += 2
+        elif a == "--views" and i + 1 < len(argv):
+            opts["views"] = [int(x.strip()) for x in argv[i + 1].split(",") if x.strip()]; i += 2
+        elif a == "--skip-render":
+            opts["skip_render"] = True; i += 1
+        elif a == "--skip-export":
+            opts["skip_export"] = True; i += 1
+        else:
+            i += 1
+    return opts
+
+CLI = parse_cli_args()
+
+# ------------------------------------------------------------------------------
+# Load USGS 3DEP DEM, Site Metadata, and OSM Residential Buildings
+# ------------------------------------------------------------------------------
 with open(os.path.join(GIS_DIR, "site_meta.json")) as f:
     META = json.load(f)
 
 DEM_RAW = np.load(os.path.join(GIS_DIR, "dem_elev_m.npy")).astype(np.float32)
 
-# Gentle separable Gaussian smoothing (sigma ~ 0.9 px) to eliminate close-up DEM stair-stepping
 def smooth_dem(arr, passes=2):
+    """Gentle separable Gaussian smoothing to remove DEM stair-stepping while preserving hills."""
     out = arr.copy()
     k = np.array([0.2, 0.6, 0.2], dtype=np.float32)
     for _ in range(passes):
-        # Horizontal
         p = np.pad(out, ((0, 0), (1, 1)), mode='edge')
         out = k[0] * p[:, :-2] + k[1] * p[:, 1:-1] + k[2] * p[:, 2:]
-        # Vertical
         p = np.pad(out, ((1, 1), (0, 0)), mode='edge')
         out = k[0] * p[:-2, :] + k[1] * p[1:-1, :] + k[2] * p[2:, :]
     return out
 
-DEM = smooth_dem(DEM_RAW, passes=2)
+DEM_NATURAL = smooth_dem(DEM_RAW, passes=2)
 
 with open(os.path.join(GIS_DIR, "osm_buildings.json")) as f:
     OSM_BLDGS = json.load(f)
 
-WIDTH_M = float(META["width_m"])
+WIDTH_M  = float(META["width_m"])
 HEIGHT_M = float(META["height_m"])
-DEM_H, DEM_W = DEM.shape
-Z_BASE = float(np.nanmin(DEM_RAW))  # ~220.76 m (Youghiogheny River level)
-FT_TO_M = 0.3048
+DEM_H, DEM_W = DEM_NATURAL.shape
+Z_BASE   = float(np.nanmin(DEM_RAW))  # ~220.76 m (Youghiogheny River base)
 
 def uv_to_xy(u, v):
-    x = (u - 0.5) * WIDTH_M
-    y = (0.5 - v) * HEIGHT_M
-    return x, y
+    return (u - 0.5) * WIDTH_M, (0.5 - v) * HEIGHT_M
 
 def xy_to_uv(x, y):
-    u = x / WIDTH_M + 0.5
-    v = 0.5 - y / HEIGHT_M
-    return u, v
+    return x / WIDTH_M + 0.5, 0.5 - y / HEIGHT_M
 
-def get_elev_m(u, v):
+def sample_dem_grid(grid, u, v):
     u = max(0.0, min(1.0, u))
     v = max(0.0, min(1.0, v))
     fx = u * (DEM_W - 1)
@@ -72,44 +128,294 @@ def get_elev_m(u, v):
     y1 = min(y0 + 1, DEM_H - 1)
     dx = fx - x0
     dy = fy - y0
-    z = (float(DEM[y0, x0]) * (1 - dx) * (1 - dy) +
-         float(DEM[y0, x1]) * dx * (1 - dy) +
-         float(DEM[y1, x0]) * (1 - dx) * dy +
-         float(DEM[y1, x1]) * dx * dy)
+    z = (float(grid[y0, x0]) * (1 - dx) * (1 - dy) +
+         float(grid[y0, x1]) * dx * (1 - dy) +
+         float(grid[y1, x0]) * (1 - dx) * dy +
+         float(grid[y1, x1]) * dx * dy)
     return z - Z_BASE
+
+def get_natural_elev_xy(x, y):
+    u, v = xy_to_uv(x, y)
+    return sample_dem_grid(DEM_NATURAL, u, v)
+
+def get_water_z_uv(u, v):
+    # Gentle downstream gradient toward NW horseshoe exit
+    return 2.05 + 1.40 * (0.55 * u + 0.45 * v)
+
+# ------------------------------------------------------------------------------
+# Site Layout Definitions (Langan Dec 21/22 Concept Plan)
+# Coordinates come from gis/langan_layout.json, traced from concept-sketch page 1.
+# ------------------------------------------------------------------------------
+with open(os.path.join(GIS_DIR, "langan_layout.json")) as f:
+    LANGAN = json.load(f)
+
+DC_BUILDINGS = [
+    (dc["name"], dc["u"], dc["v"], dc["rot"]) for dc in LANGAN["dc"]
+]
+DC_PAD_SIZE = {
+    dc["name"]: (dc["pad_l"], dc["pad_w"]) for dc in LANGAN["dc"]
+}
+
+BLOOM_YARDS = [
+    (b["name"], b["u"], b["v"], b["len_m"], b["wid_m"], b["rot"], b["rows"], b["cols"])
+    for b in LANGAN["bloom"]
+]
+
+# Central power building and the NE engine yard are both traced from the sketch.
+# The engine halls sit on a rectangle that stays inside the green yard and clear of the loop road.
+_ENGINE = LANGAN["engine"]
+_POWER = LANGAN["power"]
+TURBINE_YARDS = [
+    (_ENGINE["name"], _ENGINE["u"], _ENGINE["v"], _ENGINE["len_m"], _ENGINE["wid_m"], _ENGINE["rot"], _ENGINE.get("units", 5)),
+    ("PowerGen_Central_10ac", _POWER["u"], _POWER["v"], _POWER["len_m"], _POWER["wid_m"], _POWER["rot"], 2),
+]
+ENGINE_YARD_UV = [tuple(pt) for pt in _ENGINE["yard_uv"]]
+
+_LANDFILL = LANGAN["landfill"]
+LANDFILL_SPEC = (
+    "DeedRestricted_Landfill_Zone",
+    _LANDFILL["u"], _LANDFILL["v"], _LANDFILL["len_m"], _LANDFILL["wid_m"], _LANDFILL["rot"],
+)
+
+BERM_UV_PTS = [tuple(pt) for pt in LANGAN["berm_uv"]]
+
+ROAD_SPECS = [
+    (road["name"], [tuple(pt) for pt in road["uv"]], road["width_m"])
+    for road in LANGAN["roads"]
+]
+
+# ------------------------------------------------------------------------------
+# Civil Cut/Fill Terrain Grading (Eliminates ALL Sharp Grading Cutoffs!)
+# ------------------------------------------------------------------------------
+def compute_balanced_pad_z(cx, cy, sx, sy, rot_deg, bias_cut=0.35):
+    """Balanced cut/fill pad elevation sampled across the full footprint."""
+    ca, sa = math.cos(math.radians(rot_deg)), math.sin(math.radians(rot_deg))
+    zs = []
+    for fx in (-0.45, -0.22, 0.0, 0.22, 0.45):
+        for fy in (-0.45, -0.22, 0.0, 0.22, 0.45):
+            wx = cx + fx * sx * ca - fy * sy * sa
+            wy = cy + fx * sx * sa + fy * sy * ca
+            zs.append(get_natural_elev_xy(wx, wy))
+    z_mean = float(np.mean(zs))
+    z_med  = float(np.median(zs))
+    z_min  = float(np.min(zs))
+    # Slight bias toward balanced cut-into-hillside reduces exposed fill embankment height
+    return z_mean * (1.0 - bias_cut * 0.25) + min(z_med, z_mean) * (bias_cut * 0.25) - max(0.0, (z_med - z_min) * 0.08)
+
+GRADED_PADS = {}  # name -> dict(cx, cy, hx, hy, rot_deg, z_pad, blend_min, kind)
+
+def register_all_graded_pads():
+    for name, u, v, rot in DC_BUILDINGS:
+        cx, cy = uv_to_xy(u, v)
+        sx, sy = DC_PAD_SIZE[name]
+        z_pad = compute_balanced_pad_z(cx, cy, sx, sy, rot, bias_cut=0.30)
+        GRADED_PADS[name] = dict(cx=cx, cy=cy, hx=sx * 0.5, hy=sy * 0.5,
+                                 rot_deg=rot, z_pad=z_pad, blend_min=36.0, slope_ratio=3.0, kind="dc")
+
+    for name, u, v, lm, wm, rot, _, _ in BLOOM_YARDS:
+        cx, cy = uv_to_xy(u, v)
+        # Keep the graded pad inside the road clearance proven against the drawn yard.
+        sx, sy = lm + 8.0, wm + 8.0
+        z_pad = compute_balanced_pad_z(cx, cy, sx, sy, rot, bias_cut=0.45)
+        GRADED_PADS[name] = dict(cx=cx, cy=cy, hx=sx * 0.5, hy=sy * 0.5,
+                                 rot_deg=rot, z_pad=z_pad, blend_min=52.0, slope_ratio=3.4, kind="bloom")
+
+    for name, u, v, pl, pw, rot, _ in TURBINE_YARDS:
+        cx, cy = uv_to_xy(u, v)
+        z_pad = compute_balanced_pad_z(cx, cy, pl, pw, rot, bias_cut=0.40)
+        GRADED_PADS[name] = dict(cx=cx, cy=cy, hx=pl * 0.5, hy=pw * 0.5,
+                                 rot_deg=rot, z_pad=z_pad, blend_min=50.0, slope_ratio=3.1, kind="turbine")
+
+    lname, lu, lv, lpl, lpw, lrot = LANDFILL_SPEC
+    cx, cy = uv_to_xy(lu, lv)
+    z_pad = compute_balanced_pad_z(cx, cy, lpl, lpw, lrot, bias_cut=0.20)
+    GRADED_PADS[lname] = dict(cx=cx, cy=cy, hx=lpl * 0.5, hy=lpw * 0.5,
+                              rot_deg=lrot, z_pad=z_pad, blend_min=32.0, slope_ratio=2.8, kind="landfill")
+
+register_all_graded_pads()
+
+def build_graded_dem_arrays():
+    """Smoothly grade DEM_NATURAL around every pad with C2 quintic embankments (zero cliff cutoffs)."""
+    u_vec = np.linspace(0.0, 1.0, DEM_W, dtype=np.float32)
+    v_vec = np.linspace(0.0, 1.0, DEM_H, dtype=np.float32)
+    uu, vv = np.meshgrid(u_vec, v_vec)
+    xx = (uu - 0.5) * WIDTH_M
+    yy = (0.5 - vv) * HEIGHT_M
+
+    z_nat = DEM_NATURAL - Z_BASE
+    z_water = 2.05 + 1.40 * (0.55 * uu + 0.45 * vv)
+
+    # Accumulate weighted target elevation from overlapping/adjacent pads smoothly
+    weight_sum = np.zeros_like(z_nat, dtype=np.float32)
+    target_sum = np.zeros_like(z_nat, dtype=np.float32)
+    max_w      = np.zeros_like(z_nat, dtype=np.float32)
+    slope_mask = np.zeros_like(z_nat, dtype=np.float32)
+
+    for p in GRADED_PADS.values():
+        rad = math.radians(p["rot_deg"])
+        ca, sa = math.cos(rad), math.sin(rad)
+        dx = xx - p["cx"]
+        dy = yy - p["cy"]
+        # Rotate into pad local coordinates
+        lx =  dx * ca + dy * sa
+        ly = -dx * sa + dy * ca
+        # Rounded-box signed distance outside pad edge
+        qx = np.maximum(np.abs(lx) - p["hx"], 0.0)
+        qy = np.maximum(np.abs(ly) - p["hy"], 0.0)
+        dist = np.sqrt(qx * qx + qy * qy)
+
+        # Dynamic gentle embankment run proportional to cut/fill height (~3:1 landscaped slope)
+        dz_abs = np.abs(z_nat - p["z_pad"])
+        blend_d = np.maximum(p["blend_min"], np.minimum(95.0, dz_abs * p["slope_ratio"] + 16.0))
+        # Never push graded fill into the Youghiogheny River channel
+        river_guard = np.clip((z_nat - (z_water + 2.5)) / 8.0, 0.0, 1.0)
+
+        t = np.clip(dist / blend_d, 0.0, 1.0)
+        # C2 quintic smoothstep (zero derivative & curvature discontinuity at pad edge & toe!)
+        s = 1.0 - (t * t * t * (t * (t * 6.0 - 15.0) + 10.0))
+        w = np.where(dist <= 0.5, 1.0, s * river_guard)
+
+        # Subtle turf/hydroseeded slope mask on the graded embankment ring (0 inside pad, 1 on cut/fill slope)
+        sm = np.where((dist > 0.5) & (w > 0.05) & (dz_abs > 1.8),
+                      np.sin(np.clip(w, 0.0, 1.0) * math.pi) * np.clip((dz_abs - 1.5) / 8.0, 0.0, 1.0),
+                      0.0)
+        slope_mask = np.maximum(slope_mask, sm)
+
+        # Higher priority weight inside exact pad footprint
+        prio = np.where(dist <= 1.0, 100.0, w * w + 1e-6)
+        weight_sum += np.where(w > 0.0, prio * w, 0.0)
+        target_sum += np.where(w > 0.0, prio * w * (p["z_pad"] - 0.12), 0.0)
+        max_w = np.maximum(max_w, w)
+
+    has_w = weight_sum > 1e-6
+    z_target = np.where(has_w, target_sum / np.maximum(weight_sum, 1e-6), z_nat)
+    z_graded = z_nat * (1.0 - max_w) + z_target * max_w
+
+    # One gentle smoothing pass ONLY on transition slopes (not inside flat pads) for organic civil contours
+    z_smooth = smooth_dem(z_graded, passes=2)
+    on_slope = (max_w > 0.02) & (max_w < 0.98)
+    z_graded = np.where(on_slope, z_graded * 0.45 + z_smooth * 0.55, z_graded)
+
+    return (z_graded + Z_BASE).astype(np.float32), slope_mask.astype(np.float32)
+
+DEM, GRADED_SLOPE_MASK = build_graded_dem_arrays()
+
+def get_elev_m(u, v):
+    return sample_dem_grid(DEM, u, v)
 
 def get_elev_xy(x, y):
     u, v = xy_to_uv(x, y)
-    return get_elev_m(u, v)
+    return sample_dem_grid(DEM, u, v)
+
+def get_slope_mask_uv(u, v):
+    u = max(0.0, min(1.0, u))
+    v = max(0.0, min(1.0, v))
+    fx = u * (DEM_W - 1)
+    fy = v * (DEM_H - 1)
+    x0, y0 = int(math.floor(fx)), int(math.floor(fy))
+    x1, y1 = min(x0 + 1, DEM_W - 1), min(y0 + 1, DEM_H - 1)
+    dx, dy = fx - x0, fy - y0
+    return (float(GRADED_SLOPE_MASK[y0, x0]) * (1 - dx) * (1 - dy) +
+            float(GRADED_SLOPE_MASK[y0, x1]) * dx * (1 - dy) +
+            float(GRADED_SLOPE_MASK[y1, x0]) * (1 - dx) * dy +
+            float(GRADED_SLOPE_MASK[y1, x1]) * dx * dy)
 
 # ------------------------------------------------------------------------------
-# Reset Blender scene & configure Cycles 2K QHD
+# Reset Blender Scene & Configure Cycles (Apple Silicon Metal + MetalRT + 4K)
 # ------------------------------------------------------------------------------
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 scene.unit_settings.system = 'METRIC'
 scene.unit_settings.scale_length = 1.0
 
-scene.render.engine = 'CYCLES'
-scene.cycles.device = 'CPU'
-scene.cycles.samples = 96
-scene.cycles.use_adaptive_sampling = True
-scene.cycles.adaptive_threshold = 0.018
-scene.cycles.use_denoising = False
-scene.cycles.max_bounces = 6
-scene.cycles.diffuse_bounces = 3
-scene.cycles.glossy_bounces = 3
-scene.cycles.transmission_bounces = 2
-scene.render.resolution_x = 2560
-scene.render.resolution_y = 1440
-scene.render.resolution_percentage = 100
-scene.render.image_settings.file_format = 'PNG'
-scene.view_settings.view_transform = 'AgX'
-try:
-    scene.view_settings.look = 'AgX - Medium High Contrast'
-except Exception:
-    pass
-scene.view_settings.exposure = -2.15
+def configure_cycles_render(res_x, res_y, samples_override=None):
+    scene.render.engine = 'CYCLES'
+    cp = bpy.context.preferences.addons["cycles"].preferences
+
+    active_backend = "CPU"
+    gpu_active = False
+
+    # Prefer Apple Silicon METAL + Hardware Ray Tracing (MetalRT) on macOS M1/M2/M3/M4
+    preferred_backends = ["METAL", "OPTIX", "CUDA", "HIP", "ONEAPI"]
+    if sys.platform != "darwin":
+        preferred_backends = ["OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"]
+
+    for backend in preferred_backends:
+        try:
+            cp.compute_device_type = backend
+            cp.refresh_devices()
+            devices = cp.get_devices_for_type(backend)
+            gpu_devs = [d for d in devices if d.type == backend]
+            if gpu_devs:
+                for d in cp.devices:
+                    d.use = (d.type == backend)
+                if backend == "METAL" and hasattr(cp, "metalrt"):
+                    # Enable Apple Silicon M3 Pro hardware-accelerated ray tracing
+                    cp.metalrt = 'ON'
+                scene.cycles.device = 'GPU'
+                active_backend = backend
+                gpu_active = True
+                print(f"[Cycles] Enabled GPU backend={backend}, devices={[d.name for d in gpu_devs]}"
+                      + (f", metalrt={cp.metalrt}" if backend == "METAL" and hasattr(cp, "metalrt") else ""))
+                break
+        except Exception:
+            continue
+
+    if not gpu_active:
+        try:
+            cp.compute_device_type = 'NONE'
+        except Exception:
+            pass
+        scene.cycles.device = 'CPU'
+        print("[Cycles] No Metal/GPU device on this host; using CPU with OpenImageDenoise fallback.")
+
+    # Resolution & 4K UHD output settings
+    scene.render.resolution_x = res_x
+    scene.render.resolution_y = res_y
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = 'PNG'
+    scene.render.image_settings.color_mode = 'RGB'
+    scene.render.image_settings.compression = 15
+
+    # Sampling, Adaptive Sampling & OpenImageDenoise (crisp 4K arch-viz)
+    default_samples = 128 if gpu_active else 48
+    scene.cycles.samples = samples_override if samples_override is not None else default_samples
+    scene.cycles.use_adaptive_sampling = True
+    scene.cycles.adaptive_threshold = 0.015 if gpu_active else 0.022
+    scene.cycles.use_denoising = True
+    try:
+        scene.cycles.denoiser = 'OPENIMAGEDENOISE'
+    except Exception:
+        pass
+    scene.cycles.denoising_input_passes = 'RGB_ALBEDO_NORMAL'
+    try:
+        scene.cycles.denoising_prefilter = 'ACCURATE'
+    except Exception:
+        pass
+    if hasattr(scene.cycles, "denoising_use_gpu"):
+        scene.cycles.denoising_use_gpu = gpu_active
+
+    # Physically plausible bounce limits (balanced quality & speed)
+    scene.cycles.max_bounces = 8
+    scene.cycles.diffuse_bounces = 4
+    scene.cycles.glossy_bounces = 4
+    scene.cycles.transmission_bounces = 4
+    scene.cycles.transparent_max_bounces = 6
+    scene.cycles.volume_bounces = 0
+    scene.cycles.caustics_reflective = False
+    scene.cycles.caustics_refractive = False
+
+    # AgX filmic color management
+    scene.view_settings.view_transform = 'AgX'
+    try:
+        scene.view_settings.look = 'AgX - Medium High Contrast'
+    except Exception:
+        pass
+    scene.view_settings.exposure = -2.08
+    print(f"[Cycles] Configured {res_x}x{res_y}, backend={active_backend}, samples={scene.cycles.samples}, OIDN=ON")
+    return gpu_active
+
+GPU_ACTIVE = configure_cycles_render(CLI["res_x"], CLI["res_y"], CLI["samples"])
 
 # Collections
 def make_collection(name):
@@ -117,23 +423,28 @@ def make_collection(name):
     scene.collection.children.link(col)
     return col
 
-COL_TERRAIN  = make_collection("01_Terrain_and_River")
-COL_ROADS    = make_collection("02_Campus_Access_Roads")
-COL_DC       = make_collection("03_DataCenters_14_Langan")
-COL_BLOOM    = make_collection("04_Bloom_FuelCells_50pct")
-COL_TURBINE  = make_collection("05_GasTurbines_PowerGen_50pct")
-COL_BERM     = make_collection("06_Berm_10ft_and_Trees")
-COL_HOMES    = make_collection("07_Nearby_Homes_OSM")
-COL_RINGS    = make_collection("08_Noise_and_Setback_Overlays")
-COL_LANDFILL = make_collection("09_DeedRestricted_Landfill")
-COL_CAMS     = make_collection("10_Cameras")
+COL_TREE_PROTOS = make_collection("00_Tree_Prototypes_Hidden")
+COL_TERRAIN     = make_collection("01_Terrain_and_River")
+COL_ROADS       = make_collection("02_Campus_Access_Roads")
+COL_DC          = make_collection("03_DataCenters_14_Langan")
+COL_BLOOM       = make_collection("04_Bloom_FuelCells_50pct")
+COL_TURBINE     = make_collection("05_GasTurbines_PowerGen_50pct")
+COL_BERM        = make_collection("06_Berm_10ft_and_Trees")
+COL_HOMES       = make_collection("07_Nearby_Homes_OSM")
+COL_RINGS       = make_collection("08_Noise_and_Setback_Overlays")
+COL_LANDFILL    = make_collection("09_DeedRestricted_Landfill")
+COL_CAMS        = make_collection("10_Cameras")
+
+# Hide tree prototype origin collection from viewport & render (referenced only by Geometry Nodes!)
+COL_TREE_PROTOS.hide_viewport = True
+COL_TREE_PROTOS.hide_render = True
 
 def link_obj(obj, col):
     col.objects.link(obj)
     return obj
 
 # ------------------------------------------------------------------------------
-# World: Warm Golden-Hour Nishita Physical Sky + Mist Atmospheric Depth Haze
+# World: Warm Golden-Hour Nishita Physical Sky + Subtle Atmospheric Depth Haze
 # ------------------------------------------------------------------------------
 world = bpy.data.worlds.new("GoldenHourSky")
 scene.world = world
@@ -143,44 +454,68 @@ wnt.nodes.clear()
 w_out = wnt.nodes.new("ShaderNodeOutputWorld")
 w_bg  = wnt.nodes.new("ShaderNodeBackground")
 w_sky = wnt.nodes.new("ShaderNodeTexSky")
-w_sky.sky_type = 'NISHITA'
-w_sky.sun_disc = True
-w_sky.sun_elevation = math.radians(21.5)   # Golden late-afternoon raking light
-w_sky.sun_rotation  = math.radians(142.0)  # SW sun casting sculptural NE shadows
-w_sky.air_density   = 1.25
-w_sky.dust_density  = 1.10
-w_sky.ozone_density = 1.20
-w_bg.inputs["Strength"].default_value = 0.50
+_sky_types = [it.identifier for it in w_sky.bl_rna.properties["sky_type"].enum_items]
+w_sky.sky_type      = 'NISHITA' if 'NISHITA' in _sky_types else 'MULTIPLE_SCATTERING'
+w_sky.sun_disc      = True
+w_sky.sun_size      = math.radians(0.65)
+w_sky.sun_elevation = math.radians(22.0)   # Sculptural late-afternoon golden-hour sun
+w_sky.sun_rotation  = math.radians(141.0)  # SW sun raking across hillside & facades
+w_sky.air_density   = 1.22
+if hasattr(w_sky, "dust_density"):
+    w_sky.dust_density = 1.08
+elif hasattr(w_sky, "aerosol_density"):
+    w_sky.aerosol_density = 1.08
+w_sky.ozone_density = 1.25
+w_bg.inputs["Strength"].default_value = 0.52
 wnt.links.new(w_sky.outputs["Color"], w_bg.inputs["Color"])
 wnt.links.new(w_bg.outputs["Background"], w_out.inputs["Surface"])
 
-# Enable Mist Pass + Compositor aerial perspective haze
+# Mist pass + Compositor aerial perspective haze
 scene.view_layers[0].use_pass_mist = True
 world.mist_settings.use_mist = True
-world.mist_settings.start = 550.0
-world.mist_settings.depth = 3800.0
+world.mist_settings.start = 580.0
+world.mist_settings.depth = 4000.0
 world.mist_settings.falloff = 'QUADRATIC'
 
-scene.use_nodes = True
-cnt = scene.node_tree
-cnt.nodes.clear()
-c_rl   = cnt.nodes.new("CompositorNodeRLayers")
-c_mul  = cnt.nodes.new("CompositorNodeMath")
-c_mul.operation = 'MULTIPLY'
-c_mul.inputs[1].default_value = 0.22  # Subtle atmospheric aerial perspective
-c_mix  = cnt.nodes.new("CompositorNodeMixRGB")
-c_mix.blend_type = 'MIX'
-c_mix.inputs[2].default_value = (0.64, 0.72, 0.80, 1.0)  # Soft warm-blue sky haze
-c_comp = cnt.nodes.new("CompositorNodeComposite")
-cnt.links.new(c_rl.outputs["Mist"], c_mul.inputs[0])
-cnt.links.new(c_mul.outputs["Value"], c_mix.inputs["Fac"])
-cnt.links.new(c_rl.outputs["Image"], c_mix.inputs[1])
-cnt.links.new(c_mix.outputs["Image"], c_comp.inputs["Image"])
+if hasattr(scene, "compositing_node_group") and not hasattr(scene, "node_tree"):
+    cnt = bpy.data.node_groups.new("AerialHazeCompositor", "CompositorNodeTree")
+    cnt.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+    scene.compositing_node_group = cnt
+    c_rl   = cnt.nodes.new("CompositorNodeRLayers")
+    c_mul  = cnt.nodes.new("ShaderNodeMath")
+    c_mul.operation = 'MULTIPLY'
+    c_mul.inputs[1].default_value = 0.20
+    c_mix  = cnt.nodes.new("ShaderNodeMix")
+    c_mix.data_type = 'RGBA'
+    c_mix.blend_type = 'MIX'
+    c_mix.inputs[7].default_value = (0.68, 0.75, 0.82, 1.0)  # Soft warm-blue valley haze
+    c_comp = cnt.nodes.new("NodeGroupOutput")
+    cnt.links.new(c_rl.outputs["Mist"], c_mul.inputs[0])
+    cnt.links.new(c_mul.outputs["Value"], c_mix.inputs[0])
+    cnt.links.new(c_rl.outputs["Image"], c_mix.inputs[6])
+    cnt.links.new(c_mix.outputs[2], c_comp.inputs["Image"])
+else:
+    scene.use_nodes = True
+    cnt = scene.node_tree
+    cnt.nodes.clear()
+    c_rl   = cnt.nodes.new("CompositorNodeRLayers")
+    c_mul  = cnt.nodes.new("CompositorNodeMath")
+    c_mul.operation = 'MULTIPLY'
+    c_mul.inputs[1].default_value = 0.20
+    c_mix  = cnt.nodes.new("CompositorNodeMixRGB")
+    c_mix.blend_type = 'MIX'
+    c_mix.inputs[2].default_value = (0.68, 0.75, 0.82, 1.0)  # Soft warm-blue valley haze
+    c_comp = cnt.nodes.new("CompositorNodeComposite")
+    cnt.links.new(c_rl.outputs["Mist"], c_mul.inputs[0])
+    cnt.links.new(c_mul.outputs["Value"], c_mix.inputs["Fac"])
+    cnt.links.new(c_rl.outputs["Image"], c_mix.inputs[1])
+    cnt.links.new(c_mix.outputs["Image"], c_comp.inputs["Image"])
 
 # ------------------------------------------------------------------------------
-# Rich PBR Materials (with procedural ribbing, AO, water ripples, natural greens)
+# Photorealistic Multi-Layered Procedural PBR Materials
 # ------------------------------------------------------------------------------
-def make_pbr_mat(name, color, roughness=0.6, metallic=0.0, emission=None, emission_strength=0.0, bump_scale=0.0, bump_strength=0.0):
+def make_pbr_mat(name, color, roughness=0.6, metallic=0.0, emission=None, emission_strength=0.0,
+                 bump_scale=0.0, bump_strength=0.0, ao_dist=0.0):
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -188,109 +523,581 @@ def make_pbr_mat(name, color, roughness=0.6, metallic=0.0, emission=None, emissi
     bsdf.inputs["Base Color"].default_value = (*color, 1.0)
     bsdf.inputs["Roughness"].default_value = roughness
     bsdf.inputs["Metallic"].default_value = metallic
+    if ao_dist > 0.0:
+        ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+        ao.samples = 8
+        ao.inputs["Distance"].default_value = ao_dist
+        ao.inputs["Color"].default_value = (*color, 1.0)
+        nt.links.new(ao.outputs["Color"], bsdf.inputs["Base Color"])
     if emission is not None and emission_strength > 0:
         bsdf.inputs["Emission Color"].default_value = (*emission, 1.0)
         bsdf.inputs["Emission Strength"].default_value = emission_strength
     if bump_scale > 0 and bump_strength > 0:
-        tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+        tc = nt.nodes.new("ShaderNodeTexCoord")
         noise = nt.nodes.new("ShaderNodeTexNoise")
         noise.inputs["Scale"].default_value = bump_scale
-        noise.inputs["Detail"].default_value = 6.0
+        noise.inputs["Detail"].default_value = 7.0
+        noise.inputs["Roughness"].default_value = 0.62
         bump = nt.nodes.new("ShaderNodeBump")
         bump.inputs["Strength"].default_value = bump_strength
-        bump.inputs["Distance"].default_value = 0.08
-        nt.links.new(tex_coord.outputs["Object"], noise.inputs["Vector"])
+        bump.inputs["Distance"].default_value = 0.06
+        nt.links.new(tc.outputs["Object"], noise.inputs["Vector"])
         nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
         nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
 
-def make_ribbed_wall_mat(name, color, roughness=0.46, metallic=0.18, wave_scale=4.5):
+def make_concrete_pbr(name, base_a=(0.39, 0.40, 0.38), base_b=(0.30, 0.31, 0.30), joint_scale=0.16):
+    """Poured industrial concrete pad with expansion control joints, weathering, AO, & aggregate bump."""
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+
+    # Large-scale weathering mottling
+    n_macro = nt.nodes.new("ShaderNodeTexNoise")
+    n_macro.inputs["Scale"].default_value = 0.045
+    n_macro.inputs["Detail"].default_value = 6.0
+    n_macro.inputs["Roughness"].default_value = 0.65
+    nt.links.new(tc.outputs["Object"], n_macro.inputs["Vector"])
+
+    # Fine aggregate grain
+    n_fine = nt.nodes.new("ShaderNodeTexNoise")
+    n_fine.inputs["Scale"].default_value = 3.5
+    n_fine.inputs["Detail"].default_value = 8.0
+    n_fine.inputs["Roughness"].default_value = 0.72
+    nt.links.new(tc.outputs["Object"], n_fine.inputs["Vector"])
+
+    # Expansion control-joint grid (~6m concrete slab bays)
+    brick = nt.nodes.new("ShaderNodeTexBrick")
+    brick.offset = 0.0
+    brick.inputs["Scale"].default_value = joint_scale
+    brick.inputs["Brick Width"].default_value = 1.0
+    brick.inputs["Row Height"].default_value = 1.0
+    brick.inputs["Mortar Size"].default_value = 0.012
+    brick.inputs["Mortar Smooth"].default_value = 0.25
+    brick.inputs["Color1"].default_value = (*base_a, 1.0)
+    brick.inputs["Color2"].default_value = (*base_b, 1.0)
+    brick.inputs["Mortar"].default_value = (0.16, 0.16, 0.15, 1.0)
+    nt.links.new(tc.outputs["Object"], brick.inputs["Vector"])
+
+    # Blend macro weathering into slab color
+    mix_col = nt.nodes.new("ShaderNodeMix")
+    mix_col.data_type = 'RGBA'
+    mix_col.blend_type = 'MULTIPLY'
+    mix_col.inputs["Factor"].default_value = 0.28
+    cr_w = nt.nodes.new("ShaderNodeValToRGB")
+    cr_w.color_ramp.elements[0].position = 0.25
+    cr_w.color_ramp.elements[0].color = (0.72, 0.71, 0.68, 1.0)
+    cr_w.color_ramp.elements[1].position = 0.78
+    cr_w.color_ramp.elements[1].color = (1.05, 1.04, 1.02, 1.0)
+    nt.links.new(n_macro.outputs["Fac"], cr_w.inputs["Fac"])
+    nt.links.new(brick.outputs["Color"], mix_col.inputs[6])
+    nt.links.new(cr_w.outputs["Color"], mix_col.inputs[7])
+
+    # Ambient occlusion contact darkening
+    ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao.samples = 8
+    ao.inputs["Distance"].default_value = 5.0
+    nt.links.new(mix_col.outputs[2], ao.inputs["Color"])
+    nt.links.new(ao.outputs["Color"], bsdf.inputs["Base Color"])
+
+    # Roughness variation (0.74 - 0.92)
+    mr = nt.nodes.new("ShaderNodeMapRange")
+    mr.inputs["From Min"].default_value = 0.2
+    mr.inputs["From Max"].default_value = 0.8
+    mr.inputs["To Min"].default_value = 0.74
+    mr.inputs["To Max"].default_value = 0.92
+    nt.links.new(n_macro.outputs["Fac"], mr.inputs["Value"])
+    nt.links.new(mr.outputs["Result"], bsdf.inputs["Roughness"])
+
+    # Combined bump: control joints + fine aggregate
+    b_fine = nt.nodes.new("ShaderNodeBump")
+    b_fine.inputs["Strength"].default_value = 0.14
+    b_fine.inputs["Distance"].default_value = 0.03
+    nt.links.new(n_fine.outputs["Fac"], b_fine.inputs["Height"])
+
+    b_joint = nt.nodes.new("ShaderNodeBump")
+    b_joint.inputs["Strength"].default_value = 0.25
+    b_joint.inputs["Distance"].default_value = 0.02
+    b_joint.invert = True
+    nt.links.new(brick.outputs["Fac"], b_joint.inputs["Height"])
+    nt.links.new(b_fine.outputs["Normal"], b_joint.inputs["Normal"])
+    nt.links.new(b_joint.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat
+
+def make_gravel_pbr(name):
+    """Crushed limestone aggregate gravel pad with Voronoi stone facets, noise mottling & roughness."""
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+
+    vor = nt.nodes.new("ShaderNodeTexVoronoi")
+    vor.feature = 'F1'
+    vor.inputs["Scale"].default_value = 7.5
+    nt.links.new(tc.outputs["Object"], vor.inputs["Vector"])
+
+    n_patch = nt.nodes.new("ShaderNodeTexNoise")
+    n_patch.inputs["Scale"].default_value = 0.08
+    n_patch.inputs["Detail"].default_value = 6.0
+    nt.links.new(tc.outputs["Object"], n_patch.inputs["Vector"])
+
+    n_micro = nt.nodes.new("ShaderNodeTexNoise")
+    n_micro.inputs["Scale"].default_value = 18.0
+    n_micro.inputs["Detail"].default_value = 8.0
+    nt.links.new(tc.outputs["Object"], n_micro.inputs["Vector"])
+
+    cr = nt.nodes.new("ShaderNodeValToRGB")
+    cr.color_ramp.elements[0].position = 0.22
+    cr.color_ramp.elements[0].color = (0.31, 0.30, 0.27, 1.0)
+    cr.color_ramp.elements[1].position = 0.78
+    cr.color_ramp.elements[1].color = (0.48, 0.46, 0.42, 1.0)
+    nt.links.new(n_patch.outputs["Fac"], cr.inputs["Fac"])
+
+    mix_s = nt.nodes.new("ShaderNodeMix")
+    mix_s.data_type = 'RGBA'
+    mix_s.blend_type = 'MULTIPLY'
+    mix_s.inputs["Factor"].default_value = 0.22
+    cr_v = nt.nodes.new("ShaderNodeValToRGB")
+    cr_v.color_ramp.elements[0].color = (0.72, 0.72, 0.70, 1.0)
+    cr_v.color_ramp.elements[1].color = (1.10, 1.08, 1.04, 1.0)
+    nt.links.new(vor.outputs["Distance"], cr_v.inputs["Fac"])
+    nt.links.new(cr.outputs["Color"], mix_s.inputs[6])
+    nt.links.new(cr_v.outputs["Color"], mix_s.inputs[7])
+
+    ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao.samples = 8
+    ao.inputs["Distance"].default_value = 4.0
+    nt.links.new(mix_s.outputs[2], ao.inputs["Color"])
+    nt.links.new(ao.outputs["Color"], bsdf.inputs["Base Color"])
+    bsdf.inputs["Roughness"].default_value = 0.93
+
+    b1 = nt.nodes.new("ShaderNodeBump")
+    b1.inputs["Strength"].default_value = 0.30
+    b1.inputs["Distance"].default_value = 0.05
+    nt.links.new(vor.outputs["Distance"], b1.inputs["Height"])
+
+    b2 = nt.nodes.new("ShaderNodeBump")
+    b2.inputs["Strength"].default_value = 0.20
+    b2.inputs["Distance"].default_value = 0.02
+    nt.links.new(n_micro.outputs["Fac"], b2.inputs["Height"])
+    nt.links.new(b1.outputs["Normal"], b2.inputs["Normal"])
+    nt.links.new(b2.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat
+
+def make_arch_metal_panel_pbr(name, color_a, color_b, roughness=0.38, metallic=0.42, rib_scale=2.6):
+    """Architectural insulated standing-seam / corrugated metal facade panels with horizontal seams & AO."""
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    bsdf.inputs["Metallic"].default_value = metallic
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+
+    # Vertical corrugated / standing-seam ribs
+    wave_v = nt.nodes.new("ShaderNodeTexWave")
+    wave_v.wave_type = 'BANDS'
+    wave_v.bands_direction = 'DIAGONAL'
+    wave_v.bands_direction = 'X'
+    wave_v.wave_profile = 'SAW'
+    wave_v.inputs["Scale"].default_value = rib_scale
+    wave_v.inputs["Distortion"].default_value = 0.0
+    nt.links.new(tc.outputs["Object"], wave_v.inputs["Vector"])
+
+    # Horizontal architectural panel joints + subtle panel-to-panel tonal shift
+    brick = nt.nodes.new("ShaderNodeTexBrick")
+    brick.offset = 0.0
+    brick.inputs["Scale"].default_value = 0.32
+    brick.inputs["Brick Width"].default_value = 2.4
+    brick.inputs["Row Height"].default_value = 1.15
+    brick.inputs["Mortar Size"].default_value = 0.015
+    brick.inputs["Mortar Smooth"].default_value = 0.15
+    brick.inputs["Color1"].default_value = (*color_a, 1.0)
+    brick.inputs["Color2"].default_value = (*color_b, 1.0)
+    brick.inputs["Mortar"].default_value = (color_b[0] * 0.45, color_b[1] * 0.45, color_b[2] * 0.45, 1.0)
+    # Map Object (X+Y, Z) so joints appear cleanly on both long and short facades
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    add_xy = nt.nodes.new("ShaderNodeMath")
+    add_xy.operation = 'ADD'
+    comb = nt.nodes.new("ShaderNodeCombineXYZ")
+    nt.links.new(tc.outputs["Object"], sep.inputs["Vector"])
+    nt.links.new(sep.outputs["X"], add_xy.inputs[0])
+    nt.links.new(sep.outputs["Y"], add_xy.inputs[1])
+    nt.links.new(add_xy.outputs["Value"], comb.inputs["X"])
+    nt.links.new(sep.outputs["Z"], comb.inputs["Y"])
+    nt.links.new(comb.outputs["Vector"], brick.inputs["Vector"])
+
+    # Subtle micro-weathering roughness map
+    n_r = nt.nodes.new("ShaderNodeTexNoise")
+    n_r.inputs["Scale"].default_value = 0.25
+    n_r.inputs["Detail"].default_value = 5.0
+    nt.links.new(tc.outputs["Object"], n_r.inputs["Vector"])
+
+    mr = nt.nodes.new("ShaderNodeMapRange")
+    mr.inputs["From Min"].default_value = 0.25
+    mr.inputs["From Max"].default_value = 0.75
+    mr.inputs["To Min"].default_value = max(0.18, roughness - 0.08)
+    mr.inputs["To Max"].default_value = min(0.75, roughness + 0.10)
+    nt.links.new(n_r.outputs["Fac"], mr.inputs["Value"])
+    nt.links.new(mr.outputs["Result"], bsdf.inputs["Roughness"])
+
+    # AO darkening in architectural corners & parapet shadow lines
+    ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao.samples = 8
+    ao.inputs["Distance"].default_value = 6.5
+    nt.links.new(brick.outputs["Color"], ao.inputs["Color"])
+    nt.links.new(ao.outputs["Color"], bsdf.inputs["Base Color"])
+
+    # Chained bump: vertical corrugation ribs + crisp panel joints
+    b_rib = nt.nodes.new("ShaderNodeBump")
+    b_rib.inputs["Strength"].default_value = 0.24
+    b_rib.inputs["Distance"].default_value = 0.04
+    nt.links.new(wave_v.outputs["Fac"], b_rib.inputs["Height"])
+
+    b_seam = nt.nodes.new("ShaderNodeBump")
+    b_seam.inputs["Strength"].default_value = 0.30
+    b_seam.inputs["Distance"].default_value = 0.03
+    b_seam.invert = True
+    nt.links.new(brick.outputs["Fac"], b_seam.inputs["Height"])
+    nt.links.new(b_rib.outputs["Normal"], b_seam.inputs["Normal"])
+    nt.links.new(b_seam.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat
+
+def make_asphalt_road_pbr(name):
+    """Realistic weathered asphalt road with UV-driven double-yellow centerline, white edges & aggregate bump."""
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+
+    # UV.x runs 0..1 across road width, UV.y runs in meters along road
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(tc.outputs["UV"], sep.inputs["Vector"])
+
+    # Asphalt mineral aggregate + subtle tire wear variation
+    n_agg = nt.nodes.new("ShaderNodeTexNoise")
+    n_agg.inputs["Scale"].default_value = 14.0
+    n_agg.inputs["Detail"].default_value = 9.0
+    n_agg.inputs["Roughness"].default_value = 0.75
+    nt.links.new(tc.outputs["Object"], n_agg.inputs["Vector"])
+
+    n_wear = nt.nodes.new("ShaderNodeTexNoise")
+    n_wear.inputs["Scale"].default_value = 0.12
+    n_wear.inputs["Detail"].default_value = 5.0
+    nt.links.new(tc.outputs["Object"], n_wear.inputs["Vector"])
+
+    # Base dark asphalt color with slight wear mottling
+    cr_asph = nt.nodes.new("ShaderNodeValToRGB")
+    cr_asph.color_ramp.elements[0].position = 0.25
+    cr_asph.color_ramp.elements[0].color = (0.065, 0.070, 0.076, 1.0)
+    cr_asph.color_ramp.elements[1].position = 0.78
+    cr_asph.color_ramp.elements[1].color = (0.125, 0.130, 0.136, 1.0)
+    nt.links.new(n_wear.outputs["Fac"], cr_asph.inputs["Fac"])
+
+    # Lane striping color ramp along UV.x (0..1)
+    # White shoulders at 0.075 & 0.925, double yellow centerline around 0.485 & 0.515
+    cr_lines = nt.nodes.new("ShaderNodeValToRGB")
+    cr_lines.color_ramp.interpolation = 'CONSTANT'
+    e = cr_lines.color_ramp.elements
+    e[0].position = 0.0;   e[0].color = (0, 0, 0, 1)
+    e[1].position = 0.065; e[1].color = (0.85, 0.85, 0.82, 1)
+    pts = [
+        (0.090, (0, 0, 0, 1)),
+        (0.478, (0.82, 0.62, 0.12, 1)),
+        (0.494, (0, 0, 0, 1)),
+        (0.506, (0.82, 0.62, 0.12, 1)),
+        (0.522, (0, 0, 0, 1)),
+        (0.910, (0.85, 0.85, 0.82, 1)),
+        (0.935, (0, 0, 0, 1)),
+    ]
+    for pos, col in pts:
+        el = cr_lines.color_ramp.elements.new(pos)
+        el.color = col
+    nt.links.new(sep.outputs["X"], cr_lines.inputs["Fac"])
+
+    # Mask: non-black stripe pixels blend onto asphalt
+    rgb_bw = nt.nodes.new("ShaderNodeRGBToBW")
+    nt.links.new(cr_lines.outputs["Color"], rgb_bw.inputs["Color"])
+    gt = nt.nodes.new("ShaderNodeMath")
+    gt.operation = 'GREATER_THAN'
+    gt.inputs[1].default_value = 0.05
+    nt.links.new(rgb_bw.outputs["Val"], gt.inputs[0])
+
+    # Slightly weathered paint opacity (0.78)
+    mul_paint = nt.nodes.new("ShaderNodeMath")
+    mul_paint.operation = 'MULTIPLY'
+    mul_paint.inputs[1].default_value = 0.78
+    nt.links.new(gt.outputs["Value"], mul_paint.inputs[0])
+
+    mix_rd = nt.nodes.new("ShaderNodeMix")
+    mix_rd.data_type = 'RGBA'
+    nt.links.new(mul_paint.outputs["Value"], mix_rd.inputs["Factor"])
+    nt.links.new(cr_asph.outputs["Color"], mix_rd.inputs[6])
+    nt.links.new(cr_lines.outputs["Color"], mix_rd.inputs[7])
+    nt.links.new(mix_rd.outputs[2], bsdf.inputs["Base Color"])
+
+    # Roughness variation across asphalt
+    mr = nt.nodes.new("ShaderNodeMapRange")
+    mr.inputs["From Min"].default_value = 0.2
+    mr.inputs["From Max"].default_value = 0.8
+    mr.inputs["To Min"].default_value = 0.68
+    mr.inputs["To Max"].default_value = 0.88
+    nt.links.new(n_wear.outputs["Fac"], mr.inputs["Value"])
+    nt.links.new(mr.outputs["Result"], bsdf.inputs["Roughness"])
+
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.16
+    bump.inputs["Distance"].default_value = 0.03
+    nt.links.new(n_agg.outputs["Fac"], bump.inputs["Height"])
+    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat
+
+def make_siding_pbr(name, color):
+    """Horizontal clapboard residential siding with subtle weathering & AO."""
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    bsdf.inputs["Roughness"].default_value = 0.72
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+
+    wave = nt.nodes.new("ShaderNodeTexWave")
+    wave.wave_type = 'BANDS'
+    wave.bands_direction = 'Z'
+    wave.wave_profile = 'SAW'
+    wave.inputs["Scale"].default_value = 18.0
+    nt.links.new(tc.outputs["Object"], wave.inputs["Vector"])
+
+    ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao.samples = 6
+    ao.inputs["Distance"].default_value = 2.5
+    ao.inputs["Color"].default_value = (*color, 1.0)
+    nt.links.new(ao.outputs["Color"], bsdf.inputs["Base Color"])
+
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.24
+    bump.inputs["Distance"].default_value = 0.025
+    nt.links.new(wave.outputs["Fac"], bump.inputs["Height"])
+    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat
+
+def make_shingle_roof_pbr(name, color_a, color_b):
+    """Architectural asphalt shingle roof with fine staggered courses & granular mineral bump."""
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    bsdf.inputs["Roughness"].default_value = 0.88
+    if "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = 0.22
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+
+    brick = nt.nodes.new("ShaderNodeTexBrick")
+    brick.offset = 0.5
+    brick.inputs["Scale"].default_value = 5.8
+    brick.inputs["Brick Width"].default_value = 0.72
+    brick.inputs["Row Height"].default_value = 0.22
+    brick.inputs["Mortar Size"].default_value = 0.012
+    brick.inputs["Mortar Smooth"].default_value = 0.20
+    brick.inputs["Color1"].default_value = (*color_a, 1.0)
+    brick.inputs["Color2"].default_value = (*color_b, 1.0)
+    brick.inputs["Mortar"].default_value = (0.015, 0.015, 0.016, 1.0)
+    nt.links.new(tc.outputs["Object"], brick.inputs["Vector"])
+
+    # Granular asphalt grit mottling
+    n_grit = nt.nodes.new("ShaderNodeTexNoise")
+    n_grit.inputs["Scale"].default_value = 28.0
+    n_grit.inputs["Detail"].default_value = 8.0
+    nt.links.new(tc.outputs["Object"], n_grit.inputs["Vector"])
+
+    mix_g = nt.nodes.new("ShaderNodeMix")
+    mix_g.data_type = 'RGBA'
+    mix_g.blend_type = 'MULTIPLY'
+    mix_g.inputs["Factor"].default_value = 0.24
+    cr_g = nt.nodes.new("ShaderNodeValToRGB")
+    cr_g.color_ramp.elements[0].color = (0.72, 0.72, 0.72, 1.0)
+    cr_g.color_ramp.elements[1].color = (1.12, 1.12, 1.12, 1.0)
+    nt.links.new(n_grit.outputs["Fac"], cr_g.inputs["Fac"])
+    nt.links.new(brick.outputs["Color"], mix_g.inputs[6])
+    nt.links.new(cr_g.outputs["Color"], mix_g.inputs[7])
+    nt.links.new(mix_g.outputs[2], bsdf.inputs["Base Color"])
+
+    b1 = nt.nodes.new("ShaderNodeBump")
+    b1.inputs["Strength"].default_value = 0.22
+    b1.inputs["Distance"].default_value = 0.018
+    nt.links.new(brick.outputs["Fac"], b1.inputs["Height"])
+
+    b2 = nt.nodes.new("ShaderNodeBump")
+    b2.inputs["Strength"].default_value = 0.18
+    b2.inputs["Distance"].default_value = 0.012
+    nt.links.new(n_grit.outputs["Fac"], b2.inputs["Height"])
+    nt.links.new(b1.outputs["Normal"], b2.inputs["Normal"])
+    nt.links.new(b2.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat
+
+def make_foliage_pbr(name, col_dark, col_mid, col_light, roughness=0.68, sss=0.22):
+    """Botanical foliage material with per-instance & crown-position color variation + sunlit SSS."""
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
     bsdf = nt.nodes.get("Principled BSDF")
     bsdf.inputs["Roughness"].default_value = roughness
-    bsdf.inputs["Metallic"].default_value = metallic
+    if "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = 0.28
+    if "Subsurface Weight" in bsdf.inputs:
+        bsdf.inputs["Subsurface Weight"].default_value = sss
+    if "Subsurface Scale" in bsdf.inputs:
+        bsdf.inputs["Subsurface Scale"].default_value = 0.06
 
-    # Ambient Occlusion subtle contact darkening
-    ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
-    ao.samples = 8
-    ao.inputs["Distance"].default_value = 6.0
-    ao.inputs["Color"].default_value = (*color, 1.0)
-    nt.links.new(ao.outputs["Color"], bsdf.inputs["Base Color"])
+    obj_info = nt.nodes.new("ShaderNodeObjectInfo")
+    geom     = nt.nodes.new("ShaderNodeNewGeometry")
+    noise    = nt.nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 0.16
+    noise.inputs["Detail"].default_value = 5.0
+    nt.links.new(geom.outputs["Position"], noise.inputs["Vector"])
 
-    # Vertical architectural wall panel ribbing
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    wave = nt.nodes.new("ShaderNodeTexWave")
-    wave.wave_type = 'BANDS'
-    wave.bands_direction = 'X'
-    wave.inputs["Scale"].default_value = wave_scale
-    wave.inputs["Distortion"].default_value = 0.0
+    # Combine world noise + per-instance Random so neighboring trees vary naturally
+    mix_f = nt.nodes.new("ShaderNodeMix")
+    mix_f.data_type = 'FLOAT'
+    mix_f.inputs["Factor"].default_value = 0.45
+    nt.links.new(noise.outputs["Fac"], mix_f.inputs[2])
+    nt.links.new(obj_info.outputs["Random"], mix_f.inputs[3])
+
+    cr = nt.nodes.new("ShaderNodeValToRGB")
+    cr.color_ramp.elements[0].position = 0.18
+    cr.color_ramp.elements[0].color = (*col_dark, 1.0)
+    el_m = cr.color_ramp.elements.new(0.55)
+    el_m.color = (*col_mid, 1.0)
+    cr.color_ramp.elements[2].position = 0.88
+    cr.color_ramp.elements[2].color = (*col_light, 1.0)
+    nt.links.new(mix_f.outputs[0], cr.inputs["Fac"])
+    nt.links.new(cr.outputs["Color"], bsdf.inputs["Base Color"])
+
+    # Fine leaf/needle micro-bump
+    n_leaf = nt.nodes.new("ShaderNodeTexNoise")
+    n_leaf.inputs["Scale"].default_value = 5.5
+    n_leaf.inputs["Detail"].default_value = 6.0
+    nt.links.new(geom.outputs["Position"], n_leaf.inputs["Vector"])
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.22
-    bump.inputs["Distance"].default_value = 0.05
-    nt.links.new(tc.outputs["Object"], wave.inputs["Vector"])
-    nt.links.new(wave.outputs["Fac"], bump.inputs["Height"])
+    bump.inputs["Strength"].default_value = 0.25
+    bump.inputs["Distance"].default_value = 0.08
+    nt.links.new(n_leaf.outputs["Fac"], bump.inputs["Height"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
 
-MAT_SLOPE_EARTH = make_pbr_mat("Mat_GradedSlope", (0.14, 0.21, 0.09), roughness=0.95, bump_scale=2.5, bump_strength=0.18)
-MAT_PAD_CONC    = make_pbr_mat("Mat_ConcretePad", (0.34, 0.35, 0.34), roughness=0.88, bump_scale=4.0, bump_strength=0.08)
-MAT_GRAVEL_PAD  = make_pbr_mat("Mat_GravelPad", (0.39, 0.39, 0.37), roughness=0.93, bump_scale=8.0, bump_strength=0.15)
-MAT_ASPHALT     = make_pbr_mat("Mat_AsphaltRoad", (0.12, 0.13, 0.14), roughness=0.82, bump_scale=6.0, bump_strength=0.06)
+def make_bark_pbr(name):
+    """Furrowed Appalachian hardwood/conifer bark shader."""
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    bsdf.inputs["Roughness"].default_value = 0.92
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    mp = nt.nodes.new("ShaderNodeMapping")
+    mp.inputs["Scale"].default_value = (4.0, 4.0, 0.8)  # Vertical bark furrows
+    nt.links.new(tc.outputs["Object"], mp.inputs["Vector"])
+    n = nt.nodes.new("ShaderNodeTexNoise")
+    n.inputs["Scale"].default_value = 3.5
+    n.inputs["Detail"].default_value = 8.0
+    n.inputs["Roughness"].default_value = 0.72
+    nt.links.new(mp.outputs["Vector"], n.inputs["Vector"])
+    cr = nt.nodes.new("ShaderNodeValToRGB")
+    cr.color_ramp.elements[0].position = 0.28
+    cr.color_ramp.elements[0].color = (0.09, 0.065, 0.045, 1.0)
+    cr.color_ramp.elements[1].position = 0.75
+    cr.color_ramp.elements[1].color = (0.20, 0.155, 0.115, 1.0)
+    nt.links.new(n.outputs["Fac"], cr.inputs["Fac"])
+    nt.links.new(cr.outputs["Color"], bsdf.inputs["Base Color"])
+    bump = nt.nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.38
+    bump.inputs["Distance"].default_value = 0.05
+    nt.links.new(n.outputs["Fac"], bump.inputs["Height"])
+    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat
 
-MAT_DC_WALL     = make_ribbed_wall_mat("Mat_DC_PrecastWall", (0.62, 0.66, 0.70), roughness=0.46, metallic=0.14, wave_scale=4.0)
-MAT_DC_PARAPET  = make_pbr_mat("Mat_DC_Parapet", (0.16, 0.22, 0.30), roughness=0.38, metallic=0.35)
-MAT_DC_LOUVER   = make_pbr_mat("Mat_DC_LouverGlass", (0.07, 0.11, 0.16), roughness=0.18, metallic=0.55)
-MAT_DC_ROOF     = make_pbr_mat("Mat_DC_RoofMembrane", (0.45, 0.48, 0.52), roughness=0.78, bump_scale=3.0, bump_strength=0.05)
-MAT_DC_CHILLER  = make_pbr_mat("Mat_DC_Chiller", (0.36, 0.40, 0.44), roughness=0.42, metallic=0.55)
-MAT_DC_FAN      = make_pbr_mat("Mat_DC_FanDark", (0.11, 0.13, 0.15), roughness=0.50, metallic=0.60)
+# Instantiate all scene materials
+MAT_PAD_CONC    = make_concrete_pbr("Mat_ConcretePad", (0.41, 0.42, 0.40), (0.33, 0.34, 0.32), joint_scale=0.14)
+MAT_CURB_CONC   = make_concrete_pbr("Mat_ConcreteCurb", (0.50, 0.50, 0.48), (0.43, 0.43, 0.41), joint_scale=0.45)
+MAT_GRAVEL_PAD  = make_gravel_pbr("Mat_GravelPad")
+MAT_ASPHALT     = make_asphalt_road_pbr("Mat_AsphaltRoad")
 
-MAT_BLOOM_BODY  = make_pbr_mat("Mat_Bloom_Enclosure", (0.82, 0.84, 0.86), roughness=0.35, metallic=0.22)
-MAT_BLOOM_VENT  = make_pbr_mat("Mat_Bloom_Vent", (0.20, 0.23, 0.27), roughness=0.45, metallic=0.50)
-MAT_BLOOM_CURB  = make_pbr_mat("Mat_Bloom_Curb", (0.22, 0.24, 0.28), roughness=0.65, metallic=0.30)
-MAT_SWITCHGEAR  = make_pbr_mat("Mat_Switchgear", (0.28, 0.33, 0.38), roughness=0.48, metallic=0.45)
+MAT_DC_WALL     = make_arch_metal_panel_pbr("Mat_DC_ArchMetalWall", (0.64, 0.68, 0.72), (0.56, 0.60, 0.65),
+                                            roughness=0.40, metallic=0.32, rib_scale=2.8)
+MAT_DC_PILASTER = make_arch_metal_panel_pbr("Mat_DC_Pilaster", (0.46, 0.51, 0.57), (0.40, 0.45, 0.50),
+                                            roughness=0.36, metallic=0.45, rib_scale=4.0)
+MAT_DC_PARAPET  = make_pbr_mat("Mat_DC_Parapet", (0.14, 0.19, 0.27), roughness=0.32, metallic=0.58)
+MAT_DC_LOUVER   = make_pbr_mat("Mat_DC_GlazingLouver", (0.05, 0.09, 0.14), roughness=0.10, metallic=0.65)
+MAT_DC_ROOF     = make_pbr_mat("Mat_DC_RoofMembrane", (0.44, 0.47, 0.50), roughness=0.76, bump_scale=2.2, bump_strength=0.06, ao_dist=4.0)
+MAT_DC_CHILLER  = make_pbr_mat("Mat_DC_Chiller", (0.38, 0.42, 0.46), roughness=0.38, metallic=0.62, ao_dist=3.0)
+MAT_DC_FAN      = make_pbr_mat("Mat_DC_FanDark", (0.09, 0.11, 0.13), roughness=0.46, metallic=0.68)
 
-MAT_TURB_HALL   = make_ribbed_wall_mat("Mat_Turbine_Hall", (0.24, 0.30, 0.37), roughness=0.44, metallic=0.35, wave_scale=3.2)
-MAT_TURB_ROOF   = make_pbr_mat("Mat_Turbine_Roof", (0.28, 0.32, 0.36), roughness=0.62, metallic=0.30)
-MAT_TURB_STACK  = make_pbr_mat("Mat_Turbine_Stack", (0.68, 0.70, 0.72), roughness=0.30, metallic=0.78)
-MAT_STACK_BAND  = make_pbr_mat("Mat_Stack_AviationRed", (0.68, 0.14, 0.10), roughness=0.45, metallic=0.20)
+MAT_BLOOM_BODY  = make_arch_metal_panel_pbr("Mat_Bloom_Enclosure", (0.83, 0.85, 0.87), (0.76, 0.79, 0.81),
+                                            roughness=0.32, metallic=0.28, rib_scale=5.0)
+MAT_BLOOM_VENT  = make_pbr_mat("Mat_Bloom_Vent", (0.16, 0.19, 0.23), roughness=0.42, metallic=0.58)
+MAT_BLOOM_CURB  = make_pbr_mat("Mat_Bloom_PerimeterSteel", (0.18, 0.21, 0.25), roughness=0.52, metallic=0.55)
+MAT_SWITCHGEAR  = make_pbr_mat("Mat_Switchgear", (0.26, 0.31, 0.36), roughness=0.44, metallic=0.52, ao_dist=3.0)
 
-MAT_BERM_GRASS  = make_pbr_mat("Mat_Berm_Grass", (0.14, 0.25, 0.09), roughness=0.92, bump_scale=3.5, bump_strength=0.18)
-MAT_TRUNK       = make_pbr_mat("Mat_Tree_Trunk", (0.15, 0.10, 0.06), roughness=0.94)
-MAT_FOLIAGE = [
-    make_pbr_mat("Mat_Tree_PineDark",  (0.05, 0.14, 0.05), roughness=0.88, bump_scale=6.0, bump_strength=0.15),
-    make_pbr_mat("Mat_Tree_OakRich",   (0.09, 0.20, 0.06), roughness=0.86, bump_scale=5.0, bump_strength=0.14),
-    make_pbr_mat("Mat_Tree_MapleWarm", (0.14, 0.24, 0.08), roughness=0.85, bump_scale=5.0, bump_strength=0.14),
-    make_pbr_mat("Mat_Tree_Olive",     (0.16, 0.22, 0.09), roughness=0.87, bump_scale=5.0, bump_strength=0.14),
-]
+MAT_TURB_HALL   = make_arch_metal_panel_pbr("Mat_Turbine_Hall", (0.25, 0.31, 0.38), (0.20, 0.26, 0.33),
+                                            roughness=0.40, metallic=0.48, rib_scale=2.4)
+MAT_TURB_ROOF   = make_pbr_mat("Mat_Turbine_Roof", (0.27, 0.31, 0.35), roughness=0.58, metallic=0.38)
+MAT_TURB_STACK  = make_pbr_mat("Mat_Turbine_Stack", (0.72, 0.74, 0.76), roughness=0.24, metallic=0.86)
+MAT_STACK_BAND  = make_pbr_mat("Mat_Stack_AviationRed", (0.70, 0.13, 0.09), roughness=0.40, metallic=0.22)
 
+MAT_BERM_GRASS  = make_foliage_pbr("Mat_Berm_MeadowGrass",
+                                   (0.085, 0.165, 0.048), (0.145, 0.235, 0.072), (0.205, 0.265, 0.092),
+                                   roughness=0.90, sss=0.08)
+MAT_TRUNK       = make_bark_pbr("Mat_Tree_Bark")
+
+# Multi-species Pennsylvania foliage materials
+MAT_FOL_OAK     = make_foliage_pbr("Mat_Fol_RedOak",       (0.038, 0.095, 0.025), (0.078, 0.165, 0.042), (0.140, 0.225, 0.058), roughness=0.68, sss=0.24)
+MAT_FOL_MAPLE   = make_foliage_pbr("Mat_Fol_SugarMaple",   (0.062, 0.125, 0.030), (0.135, 0.215, 0.050), (0.245, 0.250, 0.068), roughness=0.66, sss=0.26)
+MAT_FOL_POPLAR  = make_foliage_pbr("Mat_Fol_TulipPoplar",  (0.055, 0.135, 0.035), (0.115, 0.225, 0.058), (0.185, 0.285, 0.080), roughness=0.65, sss=0.25)
+MAT_FOL_RMAPLE  = make_foliage_pbr("Mat_Fol_RedMaple",     (0.058, 0.115, 0.032), (0.130, 0.195, 0.048), (0.275, 0.185, 0.058), roughness=0.68, sss=0.22)
+MAT_FOL_WPINE   = make_foliage_pbr("Mat_Fol_WhitePine",    (0.025, 0.072, 0.032), (0.048, 0.118, 0.048), (0.082, 0.155, 0.065), roughness=0.76, sss=0.14)
+MAT_FOL_SPRUCE  = make_foliage_pbr("Mat_Fol_NorwaySpruce", (0.018, 0.058, 0.024), (0.035, 0.095, 0.038), (0.062, 0.132, 0.050), roughness=0.78, sss=0.12)
+MAT_FOL_HEMLOCK = make_foliage_pbr("Mat_Fol_Hemlock",      (0.022, 0.068, 0.036), (0.042, 0.108, 0.054), (0.075, 0.148, 0.072), roughness=0.75, sss=0.15)
+
+# Detailed neighborhood home materials
 MAT_HOME_WALLS = [
-    make_pbr_mat("Mat_Home_Cream", (0.78, 0.74, 0.66), roughness=0.76),
-    make_pbr_mat("Mat_Home_WarmGray", (0.62, 0.63, 0.61), roughness=0.76),
-    make_pbr_mat("Mat_Home_Taupe", (0.68, 0.62, 0.54), roughness=0.78),
-    make_pbr_mat("Mat_Home_Sage",  (0.56, 0.62, 0.55), roughness=0.76),
+    make_siding_pbr("Mat_Home_Cream",    (0.79, 0.75, 0.67)),
+    make_siding_pbr("Mat_Home_WarmGray", (0.62, 0.63, 0.61)),
+    make_siding_pbr("Mat_Home_Taupe",    (0.68, 0.61, 0.52)),
+    make_siding_pbr("Mat_Home_Sage",     (0.54, 0.61, 0.54)),
+    make_siding_pbr("Mat_Home_SlateBlu", (0.48, 0.55, 0.63)),
+    make_pbr_mat("Mat_Home_Brick",       (0.42, 0.18, 0.13), roughness=0.84, bump_scale=9.0, bump_strength=0.18, ao_dist=2.5),
 ]
-MAT_HOME_ROOF   = make_pbr_mat("Mat_Home_Shingle", (0.17, 0.16, 0.16), roughness=0.82, bump_scale=8.0, bump_strength=0.12)
-MAT_HOME_WIN    = make_pbr_mat("Mat_Home_Window",  (0.06, 0.10, 0.14), roughness=0.12, metallic=0.25)
-MAT_LANDFILL    = make_pbr_mat("Mat_Landfill_Zone", (0.48, 0.42, 0.29), roughness=0.95, bump_scale=3.0, bump_strength=0.15)
+MAT_HOME_ROOFS = [
+    make_shingle_roof_pbr("Mat_Home_ShingleCharcoal", (0.042, 0.043, 0.047), (0.072, 0.073, 0.078)),
+    make_shingle_roof_pbr("Mat_Home_ShingleWeathBrn", (0.068, 0.052, 0.040), (0.105, 0.082, 0.064)),
+    make_shingle_roof_pbr("Mat_Home_ShingleSlate",    (0.055, 0.064, 0.074), (0.088, 0.098, 0.112)),
+]
+MAT_HOME_TRIM   = make_pbr_mat("Mat_Home_WhiteTrim",  (0.86, 0.86, 0.84), roughness=0.58)
+MAT_HOME_FOUND  = make_pbr_mat("Mat_Home_Foundation", (0.34, 0.33, 0.31), roughness=0.88, bump_scale=6.0, bump_strength=0.14)
+MAT_HOME_WIN    = make_pbr_mat("Mat_Home_WindowGlass",(0.04, 0.08, 0.12), roughness=0.06, metallic=0.15)
+MAT_HOME_CHIM   = make_pbr_mat("Mat_Home_Chimney",    (0.40, 0.19, 0.14), roughness=0.86, bump_scale=8.0, bump_strength=0.16)
+MAT_LANDFILL    = make_pbr_mat("Mat_Landfill_Zone",   (0.42, 0.38, 0.25), roughness=0.95, bump_scale=2.5, bump_strength=0.18)
 
-# Top-down View 3 overlay rings (crisp, vivid, visible ONLY in View 3!)
-MAT_RING_100  = make_pbr_mat("Mat_Ring_100ft",  (0.96, 0.16, 0.14), roughness=0.4, emission=(0.96, 0.16, 0.14), emission_strength=3.0)
-MAT_RING_250  = make_pbr_mat("Mat_Ring_250ft",  (0.96, 0.48, 0.10), roughness=0.4, emission=(0.96, 0.48, 0.10), emission_strength=2.8)
-MAT_RING_500  = make_pbr_mat("Mat_Ring_500ft",  (0.96, 0.80, 0.12), roughness=0.4, emission=(0.96, 0.80, 0.12), emission_strength=2.6)
-MAT_RING_1000 = make_pbr_mat("Mat_Ring_1000ft", (0.16, 0.80, 0.96), roughness=0.4, emission=(0.16, 0.80, 0.96), emission_strength=2.8)
-MAT_RING_1500 = make_pbr_mat("Mat_Ring_1500ft", (0.68, 0.44, 0.96), roughness=0.4, emission=(0.68, 0.44, 0.96), emission_strength=2.4)
-MAT_BLOOM_RING = make_pbr_mat("Mat_Bloom_ZoneLine", (0.86, 0.18, 0.58), roughness=0.4, emission=(0.86, 0.18, 0.58), emission_strength=2.2)
-MAT_TURB_RING  = make_pbr_mat("Mat_Turb_ZoneLine",  (0.90, 0.34, 0.14), roughness=0.4, emission=(0.90, 0.34, 0.14), emission_strength=2.2)
+# Top-down View 3 overlay rings (crisp, vivid, visible ONLY in View 3, no shadows!)
+MAT_RING_100   = make_pbr_mat("Mat_Ring_100ft",     (0.96, 0.16, 0.14), roughness=0.4, emission=(0.96, 0.16, 0.14), emission_strength=3.2)
+MAT_RING_250   = make_pbr_mat("Mat_Ring_250ft",     (0.96, 0.48, 0.10), roughness=0.4, emission=(0.96, 0.48, 0.10), emission_strength=3.0)
+MAT_RING_500   = make_pbr_mat("Mat_Ring_500ft",     (0.96, 0.80, 0.12), roughness=0.4, emission=(0.96, 0.80, 0.12), emission_strength=2.8)
+MAT_RING_1000  = make_pbr_mat("Mat_Ring_1000ft",    (0.16, 0.82, 0.96), roughness=0.4, emission=(0.16, 0.82, 0.96), emission_strength=3.0)
+MAT_RING_1500  = make_pbr_mat("Mat_Ring_1500ft",    (0.70, 0.44, 0.96), roughness=0.4, emission=(0.70, 0.44, 0.96), emission_strength=2.6)
+MAT_BLOOM_RING = make_pbr_mat("Mat_Bloom_ZoneLine", (0.88, 0.18, 0.60), roughness=0.4, emission=(0.88, 0.18, 0.60), emission_strength=2.4)
+MAT_TURB_RING  = make_pbr_mat("Mat_Turb_ZoneLine",  (0.92, 0.34, 0.14), roughness=0.4, emission=(0.92, 0.34, 0.14), emission_strength=2.4)
 
 # ------------------------------------------------------------------------------
-# 1. Build High-Resolution Smoothed 3DEP Terrain + Reflective Youghiogheny River
+# 1. Build Full-Resolution Civil-Graded 3DEP Terrain + Rippled Youghiogheny River
 # ------------------------------------------------------------------------------
 def build_terrain_and_river():
-    nx, ny = 450, 320
+    nx, ny = 540, 384  # High-res terrain capturing smooth civil cut/fill embankments cleanly
     bm = bmesh.new()
     verts_grid = []
+    slope_vals = []
+
     for j in range(ny):
         v = j / (ny - 1)
         row = []
@@ -299,7 +1106,9 @@ def build_terrain_and_river():
             x, y = uv_to_xy(u, v)
             z = get_elev_m(u, v)
             row.append(bm.verts.new((x, y, z)))
+            slope_vals.append(get_slope_mask_uv(u, v))
         verts_grid.append(row)
+
     bm.verts.ensure_lookup_table()
     uv_layer = bm.loops.layers.uv.new("UVMap")
     for j in range(ny - 1):
@@ -322,10 +1131,15 @@ def build_terrain_and_river():
     mesh = bpy.data.meshes.new("USGS_3DEP_Terrain_HQ_Mesh")
     bm.to_mesh(mesh)
     bm.free()
+
+    # Store smooth civil embankment slope mask as a mesh float attribute for shader blending
+    attr_slope = mesh.attributes.new(name="graded_slope", type='FLOAT', domain='POINT')
+    attr_slope.data.foreach_set("value", slope_vals)
+
     obj = bpy.data.objects.new("USGS_3DEP_Terrain_HQ", mesh)
     link_obj(obj, COL_TERRAIN)
 
-    # 4K Satellite Material with subtle micro-detail normal bump so closeups feel organic
+    # 4K Satellite Material smoothly blended with hydroseeded PA meadow turf on graded cut/fill slopes
     mat = bpy.data.materials.new("Mat_ESRI_Satellite_4K")
     mat.use_nodes = True
     nt = mat.node_tree
@@ -333,6 +1147,7 @@ def build_terrain_and_river():
     bsdf.inputs["Roughness"].default_value = 0.90
     if "Specular IOR Level" in bsdf.inputs:
         bsdf.inputs["Specular IOR Level"].default_value = 0.08
+
     tex = nt.nodes.new("ShaderNodeTexImage")
     sat_path = os.path.join(GIS_DIR, "sat_site_3857_4k.png")
     if not os.path.exists(sat_path):
@@ -340,24 +1155,76 @@ def build_terrain_and_river():
     img = bpy.data.images.load(sat_path)
     img.pack()
     tex.image = img
-    nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
 
     tc = nt.nodes.new("ShaderNodeTexCoord")
-    noise = nt.nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 0.14
-    noise.inputs["Detail"].default_value = 8.0
-    noise.inputs["Roughness"].default_value = 0.65
-    bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.18
-    bump.inputs["Distance"].default_value = 0.35
-    nt.links.new(tc.outputs["Object"], noise.inputs["Vector"])
-    nt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
-    nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+    # Hydroseeded natural meadow/grass color variation for graded cut/fill embankments
+    n_turf = nt.nodes.new("ShaderNodeTexNoise")
+    n_turf.inputs["Scale"].default_value = 0.08
+    n_turf.inputs["Detail"].default_value = 7.0
+    n_turf.inputs["Roughness"].default_value = 0.65
+    nt.links.new(tc.outputs["Object"], n_turf.inputs["Vector"])
+
+    cr_turf = nt.nodes.new("ShaderNodeValToRGB")
+    cr_turf.color_ramp.elements[0].position = 0.25
+    cr_turf.color_ramp.elements[0].color = (0.095, 0.165, 0.052, 1.0)
+    cr_turf.color_ramp.elements[1].position = 0.78
+    cr_turf.color_ramp.elements[1].color = (0.185, 0.245, 0.085, 1.0)
+    nt.links.new(n_turf.outputs["Fac"], cr_turf.inputs["Fac"])
+
+    attr_node = nt.nodes.new("ShaderNodeAttribute")
+    attr_node.attribute_name = "graded_slope"
+
+    mix_terr = nt.nodes.new("ShaderNodeMix")
+    mix_terr.data_type = 'RGBA'
+    nt.links.new(attr_node.outputs["Fac"], mix_terr.inputs["Factor"])
+    nt.links.new(tex.outputs["Color"], mix_terr.inputs[6])
+    nt.links.new(cr_turf.outputs["Color"], mix_terr.inputs[7])
+
+    # Close-range grass/turf micro-detail overlay so foreground slopes in View 2 look crisp & organic
+    n_grass = nt.nodes.new("ShaderNodeTexNoise")
+    n_grass.inputs["Scale"].default_value = 1.65
+    n_grass.inputs["Detail"].default_value = 10.0
+    n_grass.inputs["Roughness"].default_value = 0.78
+    nt.links.new(tc.outputs["Object"], n_grass.inputs["Vector"])
+
+    cr_grass = nt.nodes.new("ShaderNodeValToRGB")
+    cr_grass.color_ramp.elements[0].position = 0.22
+    cr_grass.color_ramp.elements[0].color = (0.76, 0.80, 0.72, 1.0)
+    cr_grass.color_ramp.elements[1].position = 0.80
+    cr_grass.color_ramp.elements[1].color = (1.16, 1.14, 1.06, 1.0)
+    nt.links.new(n_grass.outputs["Fac"], cr_grass.inputs["Fac"])
+
+    mix_micro = nt.nodes.new("ShaderNodeMix")
+    mix_micro.data_type = 'RGBA'
+    mix_micro.blend_type = 'MULTIPLY'
+    mix_micro.inputs["Factor"].default_value = 0.34
+    nt.links.new(mix_terr.outputs[2], mix_micro.inputs[6])
+    nt.links.new(cr_grass.outputs["Color"], mix_micro.inputs[7])
+    nt.links.new(mix_micro.outputs[2], bsdf.inputs["Base Color"])
+
+    # Dual-scale organic terrain + meadow micro-bump
+    n_bump = nt.nodes.new("ShaderNodeTexNoise")
+    n_bump.inputs["Scale"].default_value = 0.16
+    n_bump.inputs["Detail"].default_value = 8.0
+    n_bump.inputs["Roughness"].default_value = 0.68
+    nt.links.new(tc.outputs["Object"], n_bump.inputs["Vector"])
+
+    bump_macro = nt.nodes.new("ShaderNodeBump")
+    bump_macro.inputs["Strength"].default_value = 0.18
+    bump_macro.inputs["Distance"].default_value = 0.32
+    nt.links.new(n_bump.outputs["Fac"], bump_macro.inputs["Height"])
+
+    bump_grass = nt.nodes.new("ShaderNodeBump")
+    bump_grass.inputs["Strength"].default_value = 0.26
+    bump_grass.inputs["Distance"].default_value = 0.08
+    nt.links.new(n_grass.outputs["Fac"], bump_grass.inputs["Height"])
+    nt.links.new(bump_macro.outputs["Normal"], bump_grass.inputs["Normal"])
+    nt.links.new(bump_grass.outputs["Normal"], bsdf.inputs["Normal"])
     obj.data.materials.append(mat)
 
-    # Reflective Youghiogheny River Water Plane (gently graded from SE upstream +3.4m to NW downstream +1.8m)
+    # Reflective Youghiogheny River Water Surface with Dual-Scale Directional Ripples
     bm_w = bmesh.new()
-    wnx, wny = 40, 30
+    wnx, wny = 64, 48
     wgrid = []
     for j in range(wny):
         v = j / (wny - 1)
@@ -365,8 +1232,7 @@ def build_terrain_and_river():
         for i in range(wnx):
             u = i / (wnx - 1)
             x, y = uv_to_xy(u, v)
-            # Gentle downstream gradient toward NW (u=0.2, v=0.05)
-            z_water = 2.0 + 1.45 * (0.55 * u + 0.45 * v)
+            z_water = get_water_z_uv(u, v)
             row.append(bm_w.verts.new((x, y, z_water)))
         wgrid.append(row)
     for j in range(wny - 1):
@@ -379,36 +1245,78 @@ def build_terrain_and_river():
     wobj = bpy.data.objects.new("Youghiogheny_River_Water", wmesh)
     link_obj(wobj, COL_TERRAIN)
 
-    # Realistic reflective river water shader
+    # Photorealistic river water shader: deep Appalachian teal + wind-gust roughness + dual-scale ripples
     wmat = bpy.data.materials.new("Mat_Youghiogheny_Water")
     wmat.use_nodes = True
     wnt = wmat.node_tree
     wbsdf = wnt.nodes.get("Principled BSDF")
-    wbsdf.inputs["Base Color"].default_value = (0.015, 0.055, 0.050, 1.0)
-    wbsdf.inputs["Roughness"].default_value = 0.045
     wbsdf.inputs["IOR"].default_value = 1.333
     if "Specular IOR Level" in wbsdf.inputs:
-        wbsdf.inputs["Specular IOR Level"].default_value = 0.65
+        wbsdf.inputs["Specular IOR Level"].default_value = 0.72
     if "Coat Weight" in wbsdf.inputs:
-        wbsdf.inputs["Coat Weight"].default_value = 0.45
-        wbsdf.inputs["Coat Roughness"].default_value = 0.03
-    wtc = wnt.nodes.new("ShaderNodeTexCoord")
-    wn1 = wnt.nodes.new("ShaderNodeTexNoise")
-    wn1.inputs["Scale"].default_value = 0.22
-    wn1.inputs["Detail"].default_value = 5.0
-    wn1.inputs["Roughness"].default_value = 0.55
-    wbump = wnt.nodes.new("ShaderNodeBump")
-    wbump.inputs["Strength"].default_value = 0.045
-    wbump.inputs["Distance"].default_value = 0.08
-    wnt.links.new(wtc.outputs["Object"], wn1.inputs["Vector"])
-    wnt.links.new(wn1.outputs["Fac"], wbump.inputs["Height"])
-    wnt.links.new(wbump.outputs["Normal"], wbsdf.inputs["Normal"])
-    wobj.data.materials.append(wmat)
+        wbsdf.inputs["Coat Weight"].default_value = 0.42
+        wbsdf.inputs["Coat Roughness"].default_value = 0.025
 
-build_terrain_and_river()
+    wtc = wnt.nodes.new("ShaderNodeTexCoord")
+
+    # Subtle current color variation (deep murky river green-teal)
+    wn_col = wnt.nodes.new("ShaderNodeTexNoise")
+    wn_col.inputs["Scale"].default_value = 0.025
+    wn_col.inputs["Detail"].default_value = 4.0
+    wnt.links.new(wtc.outputs["Object"], wn_col.inputs["Vector"])
+    wcr = wnt.nodes.new("ShaderNodeValToRGB")
+    wcr.color_ramp.elements[0].position = 0.25
+    wcr.color_ramp.elements[0].color = (0.010, 0.036, 0.034, 1.0)
+    wcr.color_ramp.elements[1].position = 0.80
+    wcr.color_ramp.elements[1].color = (0.024, 0.068, 0.056, 1.0)
+    wnt.links.new(wn_col.outputs["Fac"], wcr.inputs["Fac"])
+    wnt.links.new(wcr.outputs["Color"], wbsdf.inputs["Base Color"])
+
+    # Wind-gust patches modulating water roughness (0.025 calm glass to 0.085 rippled)
+    wmr = wnt.nodes.new("ShaderNodeMapRange")
+    wmr.inputs["From Min"].default_value = 0.25
+    wmr.inputs["From Max"].default_value = 0.75
+    wmr.inputs["To Min"].default_value = 0.028
+    wmr.inputs["To Max"].default_value = 0.088
+    wnt.links.new(wn_col.outputs["Fac"], wmr.inputs["Value"])
+    wnt.links.new(wmr.outputs["Result"], wbsdf.inputs["Roughness"])
+
+    # Directional current ripples (elongated along river flow)
+    wmap = wnt.nodes.new("ShaderNodeMapping")
+    wmap.inputs["Scale"].default_value = (1.6, 0.65, 1.0)
+    wmap.inputs["Rotation"].default_value = (0.0, 0.0, math.radians(32.0))
+    wnt.links.new(wtc.outputs["Object"], wmap.inputs["Vector"])
+
+    wn_swell = wnt.nodes.new("ShaderNodeTexNoise")
+    wn_swell.inputs["Scale"].default_value = 0.14
+    wn_swell.inputs["Detail"].default_value = 5.0
+    wn_swell.inputs["Roughness"].default_value = 0.55
+    wnt.links.new(wmap.outputs["Vector"], wn_swell.inputs["Vector"])
+
+    wn_cap = wnt.nodes.new("ShaderNodeTexNoise")
+    wn_cap.inputs["Scale"].default_value = 0.85
+    wn_cap.inputs["Detail"].default_value = 7.0
+    wn_cap.inputs["Roughness"].default_value = 0.62
+    wnt.links.new(wmap.outputs["Vector"], wn_cap.inputs["Vector"])
+
+    wb_swell = wnt.nodes.new("ShaderNodeBump")
+    wb_swell.inputs["Strength"].default_value = 0.095
+    wb_swell.inputs["Distance"].default_value = 0.11
+    wnt.links.new(wn_swell.outputs["Fac"], wb_swell.inputs["Height"])
+
+    wb_cap = wnt.nodes.new("ShaderNodeBump")
+    wb_cap.inputs["Strength"].default_value = 0.055
+    wb_cap.inputs["Distance"].default_value = 0.05
+    wnt.links.new(wn_cap.outputs["Fac"], wb_cap.inputs["Height"])
+    wnt.links.new(wb_swell.outputs["Normal"], wb_cap.inputs["Normal"])
+    wnt.links.new(wb_cap.outputs["Normal"], wbsdf.inputs["Normal"])
+    wobj.data.materials.append(wmat)
+    return obj
+
+TERRAIN_OBJ = build_terrain_and_river()
 
 # ------------------------------------------------------------------------------
-# Geometry Helpers: Boxes, Cylinders, and Sloped 2:1 Earthen Grading Aprons
+# Geometry Helpers
 # ------------------------------------------------------------------------------
 def add_box(name, cx, cy, z_bottom, sx, sy, sz, rot_deg, mat, col):
     bm = bmesh.new()
@@ -427,45 +1335,51 @@ def add_box(name, cx, cy, z_bottom, sx, sy, sz, rot_deg, mat, col):
     link_obj(obj, col)
     return obj
 
-def add_sloped_grading_pad(name, cx, cy, z_top, top_sx, top_sy, depth_m, slope_flare, rot_deg, pad_mat, col):
-    """Creates a clean flat concrete/gravel pad atop a 2:1 sloped vegetated earthen embankment (no vertical cliffs!)."""
+def add_finished_pad_slab(name, pad_info, pad_mat, col, curb_mat=MAT_CURB_CONC):
+    """Thin beveled concrete/gravel finished slab seated cleanly atop the smoothly graded terrain."""
+    cx, cy = pad_info["cx"], pad_info["cy"]
+    hx, hy = pad_info["hx"], pad_info["hy"]
+    z_top  = pad_info["z_pad"]
+    rot    = pad_info["rot_deg"]
+
     bm = bmesh.new()
-    hx, hy = top_sx * 0.5, top_sy * 0.5
-    bx, by = hx + slope_flare, hy + slope_flare
-    # Top 4 verts at z=0, bottom 4 verts at z=-depth_m
+    # Keep the buried skirt inside the proven gap between each pad and the road edge.
+    flare = 0.15
+    depth = 2.2  # Tucks cleanly into the graded terrain without ever creating an exposed cliff!
     t0 = bm.verts.new((-hx, -hy, 0.0))
     t1 = bm.verts.new(( hx, -hy, 0.0))
     t2 = bm.verts.new(( hx,  hy, 0.0))
     t3 = bm.verts.new((-hx,  hy, 0.0))
-    b0 = bm.verts.new((-bx, -by, -depth_m))
-    b1 = bm.verts.new(( bx, -by, -depth_m))
-    b2 = bm.verts.new(( bx,  by, -depth_m))
-    b3 = bm.verts.new((-bx,  by, -depth_m))
-    # Top face (mat 0 = concrete/gravel)
+    b0 = bm.verts.new((-hx - flare, -hy - flare, -depth))
+    b1 = bm.verts.new(( hx + flare, -hy - flare, -depth))
+    b2 = bm.verts.new(( hx + flare,  hy + flare, -depth))
+    b3 = bm.verts.new((-hx - flare,  hy + flare, -depth))
     f_top = bm.faces.new((t0, t1, t2, t3))
     f_top.material_index = 0
-    # 4 sloped earth embankment faces (mat 1 = grassy earth slope)
-    for f_verts in [(b0, b1, t1, t0), (b1, b2, t2, t1), (b2, b3, t3, t2), (b3, b0, t0, t3)]:
-        f = bm.faces.new(f_verts)
+    for fv in [(b0, b1, t1, t0), (b1, b2, t2, t1), (b2, b3, t3, t2), (b3, b0, t0, t3)]:
+        f = bm.faces.new(fv)
         f.material_index = 1
-        f.smooth = False
+        f.smooth = True
+
     mesh = bpy.data.meshes.new(name + "_Mesh")
     bm.to_mesh(mesh)
     bm.free()
     obj = bpy.data.objects.new(name, mesh)
     obj.location = (cx, cy, z_top)
-    obj.rotation_euler = (0.0, 0.0, math.radians(rot_deg))
+    obj.rotation_euler = (0.0, 0.0, math.radians(rot))
     obj.data.materials.append(pad_mat)
-    obj.data.materials.append(MAT_SLOPE_EARTH)
+    obj.data.materials.append(curb_mat)
     link_obj(obj, col)
     return obj
 
-def add_cylinder(name, cx, cy, z_bottom, radius, height, mat, col, segs=22):
+def add_cylinder(name, cx, cy, z_bottom, radius, height, mat, col, segs=24, taper=0.95):
     bm = bmesh.new()
     bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=segs,
-                          radius1=radius, radius2=radius * 0.94, depth=height)
+                          radius1=radius, radius2=radius * taper, depth=height)
     for v in bm.verts:
         v.co.z += height * 0.5
+    for f in bm.faces:
+        f.smooth = True
     mesh = bpy.data.meshes.new(name + "_Mesh")
     bm.to_mesh(mesh)
     bm.free()
@@ -475,13 +1389,86 @@ def add_cylinder(name, cx, cy, z_bottom, radius, height, mat, col, segs=22):
     link_obj(obj, col)
     return obj
 
-def build_ribbon(name, uv_pts, width_m, z_offset, mat, col):
+def build_road_with_curbs(name, uv_pts, width_m, mat, col):
+    """Terrain-conforming asphalt road with proper lane-striping UVs and raised concrete curbs."""
     xy_pts = [uv_to_xy(u, v) for u, v in uv_pts]
     dense = []
     for i in range(len(xy_pts) - 1):
         p0 = Vector((xy_pts[i][0], xy_pts[i][1]))
         p1 = Vector((xy_pts[i + 1][0], xy_pts[i + 1][1]))
-        steps = max(2, int((p1 - p0).length / 14.0))
+        steps = max(2, int((p1 - p0).length / 10.0))
+        for s in range(steps):
+            p = p0.lerp(p1, s / steps)
+            dense.append((p.x, p.y))
+    dense.append(xy_pts[-1])
+
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new("UVMap")
+    # Cross-section: [left skirt, left curb outer, left asphalt, right asphalt, right curb outer, right skirt]
+    hw = width_m * 0.5
+    cw = 0.55
+    profile = [
+        (-hw - cw - 0.8, -0.90),
+        (-hw - cw,        0.52),
+        (-hw,             0.46),
+        ( hw,             0.46),
+        ( hw + cw,        0.52),
+        ( hw + cw + 0.8, -0.90),
+    ]
+    rings = []
+    cum_len = [0.0]
+    for idx in range(1, len(dense)):
+        cum_len.append(cum_len[-1] + math.hypot(dense[idx][0] - dense[idx - 1][0], dense[idx][1] - dense[idx - 1][1]))
+
+    for idx, (px, py) in enumerate(dense):
+        if idx == 0:
+            tx, ty = dense[1][0] - px, dense[1][1] - py
+        elif idx == len(dense) - 1:
+            tx, ty = px - dense[-2][0], py - dense[-2][1]
+        else:
+            tx, ty = dense[idx + 1][0] - dense[idx - 1][0], dense[idx + 1][1] - dense[idx - 1][1]
+        tl = math.hypot(tx, ty) or 1.0
+        nx, ny = -ty / tl, tx / tl
+        zc = get_elev_xy(px, py)
+        ring = []
+        for off, dz in profile:
+            wx, wy = px + nx * off, py + ny * off
+            z_g = get_elev_xy(wx, wy)
+            # Blend center crown with local terrain so road stays smooth across cross-slopes
+            wz = (zc * 0.55 + z_g * 0.45) + dz if abs(off) <= hw + cw else z_g + dz
+            ring.append(bm.verts.new((wx, wy, wz)))
+        rings.append(ring)
+
+    for i in range(len(rings) - 1):
+        v0, v1 = cum_len[i], cum_len[i + 1]
+        for k in range(len(profile) - 1):
+            f = bm.faces.new((rings[i][k], rings[i][k + 1], rings[i + 1][k + 1], rings[i + 1][k]))
+            f.smooth = True
+            if k == 2:  # Asphalt carriageway
+                f.material_index = 0
+                uvs = [(0.0, v0), (1.0, v0), (1.0, v1), (0.0, v1)]
+            else:       # Concrete curbs & shoulder skirts
+                f.material_index = 1
+                uvs = [(0.0, v0), (0.2, v0), (0.2, v1), (0.0, v1)]
+            for lp, uv in zip(f.loops, uvs):
+                lp[uv_layer].uv = uv
+
+    mesh = bpy.data.meshes.new(name + "_Mesh")
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(name, mesh)
+    obj.data.materials.append(mat)
+    obj.data.materials.append(MAT_CURB_CONC)
+    link_obj(obj, col)
+    return obj
+
+def build_ribbon(name, uv_pts, width_m, z_offset, mat, col, cast_shadow=True):
+    xy_pts = [uv_to_xy(u, v) for u, v in uv_pts]
+    dense = []
+    for i in range(len(xy_pts) - 1):
+        p0 = Vector((xy_pts[i][0], xy_pts[i][1]))
+        p1 = Vector((xy_pts[i + 1][0], xy_pts[i + 1][1]))
+        steps = max(2, int((p1 - p0).length / 12.0))
         for s in range(steps):
             p = p0.lerp(p1, s / steps)
             dense.append((p.x, p.y))
@@ -507,107 +1494,162 @@ def build_ribbon(name, uv_pts, width_m, z_offset, mat, col):
     bm.free()
     obj = bpy.data.objects.new(name, mesh)
     obj.data.materials.append(mat)
+    if not cast_shadow:
+        obj.visible_shadow = False
+    link_obj(obj, col)
+    return obj
+
+def add_engine_yard_surface(name, uv_pts, mat, col):
+    """Grass surface for the traced NE engine yard, draped on the graded terrain."""
+    ring = [uv_to_xy(u, v) for u, v in uv_pts]
+    dense = []
+    for i in range(len(ring)):
+        x0, y0 = ring[i]
+        x1, y1 = ring[(i + 1) % len(ring)]
+        dist = math.hypot(x1 - x0, y1 - y0)
+        steps = max(1, int(dist / 14.0))
+        for s in range(steps):
+            t = s / steps
+            dense.append((x0 + (x1 - x0) * t, y0 + (y1 - y0) * t))
+
+    from mathutils.geometry import tessellate_polygon
+    outline = [Vector((x, y, 0.0)) for x, y in dense]
+    triangles = [tuple(tri) for tri in tessellate_polygon([outline])]
+
+    # Split long triangles so the grass follows the hillside instead of cutting through it.
+    points = list(dense)
+    refined = []
+    pending = list(triangles)
+    while pending:
+        i0, i1, i2 = pending.pop()
+        p0, p1, p2 = points[i0], points[i1], points[i2]
+        edges = (
+            (i0, i1, p0, p1),
+            (i1, i2, p1, p2),
+            (i2, i0, p2, p0),
+        )
+        long_edge = max(edges, key=lambda e: math.hypot(e[3][0] - e[2][0], e[3][1] - e[2][1]))
+        span = math.hypot(long_edge[3][0] - long_edge[2][0], long_edge[3][1] - long_edge[2][1])
+        if span > 28.0 and len(points) < 6000:
+            mx = (long_edge[2][0] + long_edge[3][0]) * 0.5
+            my = (long_edge[2][1] + long_edge[3][1]) * 0.5
+            mid = len(points)
+            points.append((mx, my))
+            a, b = long_edge[0], long_edge[1]
+            other = i2 if a in (i0, i1) and b in (i0, i1) else (i0 if a in (i1, i2) and b in (i1, i2) else i1)
+            pending.append((a, mid, other))
+            pending.append((mid, b, other))
+        else:
+            refined.append((i0, i1, i2))
+
+    bm = bmesh.new()
+    bm_verts = [bm.verts.new((x, y, get_elev_xy(x, y) + 0.16)) for x, y in points]
+    bm.verts.ensure_lookup_table()
+    for i0, i1, i2 in refined:
+        try:
+            face = bm.faces.new((bm_verts[i0], bm_verts[i1], bm_verts[i2]))
+            face.smooth = True
+        except ValueError:
+            pass
+    mesh = bpy.data.meshes.new(name + "_Mesh")
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(name, mesh)
+    obj.data.materials.append(mat)
     link_obj(obj, col)
     return obj
 
 # ------------------------------------------------------------------------------
-# 2. Internal Campus Access Roads (from Henderson Rd / Controlled Access Point)
+# 2. Internal Campus Access Roads (Asphalt + Lane Markings + Concrete Curbs)
 # ------------------------------------------------------------------------------
-build_ribbon("Road_MainSpine", [
-    (0.320, 0.695), (0.405, 0.635), (0.468, 0.520), (0.515, 0.435), (0.565, 0.365), (0.635, 0.305)
-], 12.0, 0.45, MAT_ASPHALT, COL_ROADS)
-build_ribbon("Road_SouthLoop", [
-    (0.468, 0.520), (0.545, 0.515), (0.655, 0.545), (0.765, 0.573)
-], 10.0, 0.45, MAT_ASPHALT, COL_ROADS)
+add_engine_yard_surface("PowerGen_NE_Yard", ENGINE_YARD_UV, MAT_BERM_GRASS, COL_TURBINE)
+
+for rname, rpts, rwid in ROAD_SPECS:
+    build_road_with_curbs(rname, rpts, rwid, MAT_ASPHALT, COL_ROADS)
 
 # ------------------------------------------------------------------------------
-# 3. 14 Langan Two-Story Data Center Buildings (Detailed Architectural Massing)
-#    Footprint: 168 m x 86 m (154,655 sf baseplate / 309,310 sf 2-story, 232 MW ea)
-#    PLACEHOLDER HEIGHT: 45 ft (13.72 m) + rooftop chillers/AHU bays
+# 3. 14 Langan Two-Story Data Center Buildings (Detailed Architectural Metal)
 # ------------------------------------------------------------------------------
-DC_LEN = 168.0
-DC_WID = 86.0
-DC_H   = 45.0 * FT_TO_M  # 13.72 m PLACEHOLDER
-
-DC_BUILDINGS = [
-    ("DC_01", 0.500, 0.280, 43.0),
-    ("DC_02", 0.528, 0.312, 43.0),
-    ("DC_03", 0.556, 0.344, 43.0),
-    ("DC_04", 0.548, 0.402, 43.0),
-    ("DC_05", 0.576, 0.434, 43.0),
-    ("DC_06", 0.604, 0.466, 43.0),
-    ("DC_07", 0.556, 0.538, 16.0),
-    ("DC_08", 0.608, 0.522, 16.0),
-    ("DC_09", 0.568, 0.580, 16.0),
-    ("DC_10", 0.620, 0.564, 16.0),
-    ("DC_11", 0.695, 0.552, 0.0),
-    ("DC_12", 0.748, 0.552, 0.0),
-    ("DC_13", 0.695, 0.594, 0.0),
-    ("DC_14", 0.748, 0.594, 0.0),
-]
-
 def build_detailed_dc(name, u, v, rot_deg):
-    x, y = uv_to_xy(u, v)
-    z_g = get_elev_m(u, v)
+    pad = GRADED_PADS[name]
+    x, y, z0 = pad["cx"], pad["cy"], pad["z_pad"]
     rad = math.radians(rot_deg)
     ca, sa = math.cos(rad), math.sin(rad)
 
-    # Sloped vegetated grading apron + concrete pad
-    add_sloped_grading_pad(name + "_Pad", x, y, z_g + 0.5, DC_LEN + 20.0, DC_WID + 20.0,
-                           depth_m=28.0, slope_flare=34.0, rot_deg=rot_deg, pad_mat=MAT_PAD_CONC, col=COL_DC)
+    add_finished_pad_slab(name + "_Pad", pad, MAT_PAD_CONC, COL_DC)
 
-    z0 = z_g + 0.5
-    # Main precast ribbed architectural shell
-    add_box(name + "_Shell", x, y, z0, DC_LEN, DC_WID, DC_H, rot_deg, MAT_DC_WALL, COL_DC)
-    # Recessed dark horizontal office/louver band along mid-height
-    add_box(name + "_LouverBand", x, y, z0 + DC_H * 0.52, DC_LEN + 0.4, DC_WID + 0.4, 2.2, rot_deg, MAT_DC_LOUVER, COL_DC)
-    # Crisp dark-navy upper parapet trim
-    add_box(name + "_Parapet", x, y, z0 + DC_H - 1.5, DC_LEN + 1.0, DC_WID + 1.0, 1.8, rot_deg, MAT_DC_PARAPET, COL_DC)
+    # Main architectural insulated metal panel shell
+    add_box(name + "_Shell", x, y, z0, DC_LEN_M, DC_WID_M, DC_HEIGHT_M, rot_deg, MAT_DC_WALL, COL_DC)
+    # Recessed dark horizontal glazing / acoustic louver band
+    add_box(name + "_LouverBand", x, y, z0 + DC_HEIGHT_M * 0.54, DC_LEN_M + 0.45, DC_WID_M + 0.45, 2.3, rot_deg, MAT_DC_LOUVER, COL_DC)
+    # Crisp dark-navy architectural parapet coping
+    add_box(name + "_Parapet", x, y, z0 + DC_HEIGHT_M - 1.5, DC_LEN_M + 1.1, DC_WID_M + 1.1, 1.85, rot_deg, MAT_DC_PARAPET, COL_DC)
     # Roof membrane
-    add_box(name + "_Roof", x, y, z0 + DC_H + 0.1, DC_LEN - 2.4, DC_WID - 2.4, 0.35, rot_deg, MAT_DC_ROOF, COL_DC)
+    add_box(name + "_Roof", x, y, z0 + DC_HEIGHT_M + 0.12, DC_LEN_M - 2.4, DC_WID_M - 2.4, 0.35, rot_deg, MAT_DC_ROOF, COL_DC)
 
-    # Detailed rooftop HVAC / chiller rows (8 individual modular units + circular fan shrouds per building!)
+    # Structural architectural pilasters + admin office glass corner accent
+    bm_pil = bmesh.new()
+    n_bays = 10
+    for b in range(n_bays + 1):
+        lx = -DC_LEN_M * 0.48 + b * (DC_LEN_M * 0.96 / n_bays)
+        for side in (-1, 1):
+            ly = side * (DC_WID_M * 0.5 + 0.25)
+            wx = x + lx * ca - ly * sa
+            wy = y + lx * sa + ly * ca
+            ret = bmesh.ops.create_cube(bm_pil, size=1.0)
+            for vt in ret["verts"]:
+                px, py, pz = vt.co.x * 1.6, vt.co.y * 0.9, (vt.co.z + 0.5) * (DC_HEIGHT_M - 0.8)
+                vt.co.x = wx + px * ca - py * sa
+                vt.co.y = wy + px * sa + py * ca
+                vt.co.z = z0 + pz
+    m_pil = bpy.data.meshes.new(name + "_Pilasters_Mesh")
+    bm_pil.to_mesh(m_pil)
+    bm_pil.free()
+    o_pil = bpy.data.objects.new(name + "_Pilasters", m_pil)
+    o_pil.data.materials.append(MAT_DC_PILASTER)
+    link_obj(o_pil, COL_DC)
+
+    # Detailed rooftop HVAC / chiller rows + fan shrouds + mechanical penthouse
     bm_ch = bmesh.new()
     bm_fn = bmesh.new()
     n_units = 8
-    pitch = (DC_LEN * 0.82) / n_units
+    pitch = (DC_LEN_M * 0.82) / n_units
     for k in range(n_units):
-        lx = -DC_LEN * 0.41 + (k + 0.5) * pitch
-        ly = DC_WID * 0.21
+        lx = -DC_LEN_M * 0.41 + (k + 0.5) * pitch
+        ly = DC_WID_M * 0.21
         wx = x + lx * ca - ly * sa
         wy = y + lx * sa + ly * ca
-        wz = z0 + DC_H + 0.45
-        # Chiller cabinet
+        wz = z0 + DC_HEIGHT_M + 0.45
         ret = bmesh.ops.create_cube(bm_ch, size=1.0)
         for vt in ret["verts"]:
             px = vt.co.x * (pitch * 0.72)
-            py = vt.co.y * (DC_WID * 0.26)
+            py = vt.co.y * (DC_WID_M * 0.26)
             pz = (vt.co.z + 0.5) * 3.1
             vt.co.x = wx + px * ca - py * sa
             vt.co.y = wy + px * sa + py * ca
             vt.co.z = wz + pz
-        # Dual cooling fan shrouds atop each chiller
         for foff in (-pitch * 0.18, pitch * 0.18):
             fx = wx + foff * ca
             fy = wy + foff * sa
-            ret_f = bmesh.ops.create_cone(bm_fn, cap_ends=True, cap_tris=False, segments=10,
-                                          radius1=2.1, radius2=2.1, depth=0.65)
+            ret_f = bmesh.ops.create_cone(bm_fn, cap_ends=True, cap_tris=False, segments=12,
+                                          radius1=2.1, radius2=2.0, depth=0.68)
             for vt in ret_f["verts"]:
                 vt.co.x += fx
                 vt.co.y += fy
-                vt.co.z += wz + 3.4
-    # Penthouse mechanical core on opposite side
-    lx, ly = 0.0, -DC_WID * 0.24
+                vt.co.z += wz + 3.42
+
+    # Rooftop mechanical penthouse + piping rack on opposite side
+    lx, ly = 0.0, -DC_WID_M * 0.24
     wx = x + lx * ca - ly * sa
     wy = y + lx * sa + ly * ca
     ret_p = bmesh.ops.create_cube(bm_ch, size=1.0)
     for vt in ret_p["verts"]:
-        px = vt.co.x * (DC_LEN * 0.45)
-        py = vt.co.y * 12.0
-        pz = (vt.co.z + 0.5) * 2.4
+        px = vt.co.x * (DC_LEN_M * 0.48)
+        py = vt.co.y * 12.5
+        pz = (vt.co.z + 0.5) * 2.6
         vt.co.x = wx + px * ca - py * sa
         vt.co.y = wy + px * sa + py * ca
-        vt.co.z = z0 + DC_H + 0.45 + pz
+        vt.co.z = z0 + DC_HEIGHT_M + 0.45 + pz
 
     for sfx, bmm, mat in [("_Chillers", bm_ch, MAT_DC_CHILLER), ("_Fans", bm_fn, MAT_DC_FAN)]:
         m = bpy.data.meshes.new(name + sfx + "_Mesh")
@@ -621,49 +1663,56 @@ for name, u, v, rot in DC_BUILDINGS:
     build_detailed_dc(name, u, v, rot)
 
 # ------------------------------------------------------------------------------
-# 4. Bloom Energy Double-Stack Fuel Cell Yards (~1,685 MW, ~52% of 3,248 MW)
-#    Clean concrete/gravel pad + sloped earth apron + dark-steel curb (NO neon pink boxes!)
-#    PLACEHOLDER HEIGHT: 14 ft (4.27 m) double-stack modular enclosures + switchgear skids
+# 4. Bloom Energy Double-Stack Fuel Cell Yards (~1,685 MW, ~52%)
 # ------------------------------------------------------------------------------
 def build_bloom_yard(prefix, u_c, v_c, len_m, wid_m, rot_deg, n_rows, n_cols):
-    x, y = uv_to_xy(u_c, v_c)
-    z_g = get_elev_m(u_c, v_c)
+    pad = GRADED_PADS[prefix]
+    x, y, z_pad = pad["cx"], pad["cy"], pad["z_pad"]
     rad = math.radians(rot_deg)
     ca, sa = math.cos(rad), math.sin(rad)
 
-    # Sloped vegetated earth apron + clean gravel/concrete pad (completely fixes View 2 cliff!)
-    add_sloped_grading_pad(prefix + "_Pad", x, y, z_g + 0.4, len_m + 18.0, wid_m + 18.0,
-                           depth_m=32.0, slope_flare=46.0, rot_deg=rot_deg, pad_mat=MAT_GRAVEL_PAD, col=COL_BLOOM)
+    add_finished_pad_slab(prefix + "_Pad", pad, MAT_GRAVEL_PAD, COL_BLOOM)
 
-    # Tasteful dark-steel perimeter curb/fence rail
+    # Dark-steel perimeter security curb & fence rail
     for side in (-1, 1):
         ox = -sa * side * (wid_m * 0.5 + 7.5)
         oy =  ca * side * (wid_m * 0.5 + 7.5)
-        add_box(f"{prefix}_CurbY{side}", x + ox, y + oy, z_g + 0.4, len_m + 16.0, 1.2, 1.8, rot_deg, MAT_BLOOM_CURB, COL_BLOOM)
+        add_box(f"{prefix}_CurbY{side}", x + ox, y + oy, z_pad, len_m + 16.0, 1.1, 1.9, rot_deg, MAT_BLOOM_CURB, COL_BLOOM)
     for side in (-1, 1):
         ox = ca * side * (len_m * 0.5 + 7.5)
         oy = sa * side * (len_m * 0.5 + 7.5)
-        add_box(f"{prefix}_CurbX{side}", x + ox, y + oy, z_g + 0.4, 1.2, wid_m + 16.0, 1.8, rot_deg, MAT_BLOOM_CURB, COL_BLOOM)
+        add_box(f"{prefix}_CurbX{side}", x + ox, y + oy, z_pad, 1.1, wid_m + 16.0, 1.9, rot_deg, MAT_BLOOM_CURB, COL_BLOOM)
 
-    # Top-down subtle magenta outline visible ONLY in View 3 (COL_RINGS)
+    # View-3-only top-down zone outline (no shadows, floats above trees in ortho view)
     for side in (-1, 1):
         ox = -sa * side * (wid_m * 0.5 + 8.5)
         oy =  ca * side * (wid_m * 0.5 + 8.5)
-        add_box(f"{prefix}_MapOutlineY{side}", x + ox, y + oy, z_g + 0.8, len_m + 18.0, 3.2, 0.5, rot_deg, MAT_BLOOM_RING, COL_RINGS)
+        o = add_box(f"{prefix}_MapOutlineY{side}", x + ox, y + oy, z_pad + 18.0, len_m + 18.0, 3.4, 0.5, rot_deg, MAT_BLOOM_RING, COL_RINGS)
+        o.visible_shadow = False
     for side in (-1, 1):
         ox = ca * side * (len_m * 0.5 + 8.5)
         oy = sa * side * (len_m * 0.5 + 8.5)
-        add_box(f"{prefix}_MapOutlineX{side}", x + ox, y + oy, z_g + 0.8, 3.2, wid_m + 18.0, 0.5, rot_deg, MAT_BLOOM_RING, COL_RINGS)
+        o = add_box(f"{prefix}_MapOutlineX{side}", x + ox, y + oy, z_pad + 18.0, 3.4, wid_m + 18.0, 0.5, rot_deg, MAT_BLOOM_RING, COL_RINGS)
+        o.visible_shadow = False
 
-    # Double-stack Bloom Energy fuel cell modular rows + dark vent bands
-    unit_h = 14.0 * FT_TO_M  # 4.27 m PLACEHOLDER
+    # Double-stack Bloom Energy modular enclosures + concrete equipment strips + vent bands
     row_pitch = wid_m / max(n_rows, 1)
     col_pitch = len_m / max(n_cols, 1)
     bm_u = bmesh.new()
     bm_v = bmesh.new()
-    z_pad = z_g + 0.45
+    bm_c = bmesh.new()
     for r in range(n_rows):
         ly = -wid_m * 0.5 + (r + 0.5) * row_pitch
+        # Concrete equipment strip beneath each row
+        wx_r = x - ly * sa
+        wy_r = y + ly * ca
+        ret_c = bmesh.ops.create_cube(bm_c, size=1.0)
+        for vt in ret_c["verts"]:
+            px, py, pz = vt.co.x * (len_m * 0.96), vt.co.y * (row_pitch * 0.62), (vt.co.z + 0.5) * 0.25
+            vt.co.x = wx_r + px * ca - py * sa
+            vt.co.y = wy_r + px * sa + py * ca
+            vt.co.z = z_pad + pz
+
         for c in range(n_cols):
             lx = -len_m * 0.5 + (c + 0.5) * col_pitch
             wx = x + lx * ca - ly * sa
@@ -672,19 +1721,21 @@ def build_bloom_yard(prefix, u_c, v_c, len_m, wid_m, rot_deg, n_rows, n_cols):
             uy = row_pitch * 0.52
             ret = bmesh.ops.create_cube(bm_u, size=1.0)
             for vt in ret["verts"]:
-                px, py, pz = vt.co.x * ux, vt.co.y * uy, (vt.co.z + 0.5) * unit_h
+                px, py, pz = vt.co.x * ux, vt.co.y * uy, (vt.co.z + 0.5) * BLOOM_UNIT_H_M
                 vt.co.x = wx + px * ca - py * sa
                 vt.co.y = wy + px * sa + py * ca
-                vt.co.z = z_pad + pz
-            # Dark mid-seam / vent louver strip separating lower & upper Bloom stack
+                vt.co.z = z_pad + 0.22 + pz
+            # Dark mid-seam louver strip separating lower & upper Bloom stack
             ret2 = bmesh.ops.create_cube(bm_v, size=1.0)
             for vt in ret2["verts"]:
-                px, py, pz = vt.co.x * (ux + 0.15), vt.co.y * (uy + 0.15), (vt.co.z + 0.5) * 0.55
+                px, py, pz = vt.co.x * (ux + 0.16), vt.co.y * (uy + 0.16), (vt.co.z + 0.5) * 0.55
                 vt.co.x = wx + px * ca - py * sa
                 vt.co.y = wy + px * sa + py * ca
-                vt.co.z = z_pad + unit_h * 0.48 + pz
+                vt.co.z = z_pad + 0.22 + BLOOM_UNIT_H_M * 0.48 + pz
 
-    for sfx, bmm, mat in [("_Units", bm_u, MAT_BLOOM_BODY), ("_Vents", bm_v, MAT_BLOOM_VENT)]:
+    for sfx, bmm, mat in [("_ConcStrips", bm_c, MAT_PAD_CONC),
+                          ("_Units", bm_u, MAT_BLOOM_BODY),
+                          ("_Vents", bm_v, MAT_BLOOM_VENT)]:
         m = bpy.data.meshes.new(prefix + sfx + "_Mesh")
         bmm.to_mesh(m)
         bmm.free()
@@ -700,213 +1751,656 @@ def build_bloom_yard(prefix, u_c, v_c, len_m, wid_m, rot_deg, n_rows, n_cols):
         wy = y + lx * sa + ly * ca
         add_box(f"{prefix}_Switchgear_{k+1}", wx, wy, z_pad, 16.0, 5.5, 4.0, rot_deg, MAT_SWITCHGEAR, COL_BLOOM)
 
-build_bloom_yard("Bloom_North_1005MW", 0.448, 0.390, 330.0, 185.0, 43.0, n_rows=10, n_cols=12)
-build_bloom_yard("Bloom_South_680MW",  0.446, 0.555, 260.0, 155.0, 28.0, n_rows=8,  n_cols=10)
+for spec in BLOOM_YARDS:
+    build_bloom_yard(*spec)
 
 # ------------------------------------------------------------------------------
 # 5. Natural Gas Turbines / Enclosed Engines Power Generation (~50%)
-#    PLACEHOLDER HEIGHTS: 65 ft (19.8 m) acoustic halls, 110 ft (33.5 m) stacks
 # ------------------------------------------------------------------------------
 def build_turbine_complex(prefix, u_c, v_c, pad_l, pad_w, rot_deg, n_units):
-    x, y = uv_to_xy(u_c, v_c)
-    z_g = get_elev_m(u_c, v_c)
+    pad = GRADED_PADS[prefix]
+    x, y, z_pad = pad["cx"], pad["cy"], pad["z_pad"]
     rad = math.radians(rot_deg)
     ca, sa = math.cos(rad), math.sin(rad)
 
-    add_sloped_grading_pad(prefix + "_Pad", x, y, z_g + 0.5, pad_l, pad_w,
-                           depth_m=34.0, slope_flare=44.0, rot_deg=rot_deg, pad_mat=MAT_PAD_CONC, col=COL_TURBINE)
+    add_finished_pad_slab(prefix + "_Pad", pad, MAT_PAD_CONC, COL_TURBINE)
 
-    # Top-down map outline only (COL_RINGS)
+    # View-3-only outline
     for side in (-1, 1):
         ox = -sa * side * (pad_w * 0.5 - 1.5)
         oy =  ca * side * (pad_w * 0.5 - 1.5)
-        add_box(f"{prefix}_MapEdgeY{side}", x + ox, y + oy, z_g + 0.9, pad_l, 3.5, 0.5, rot_deg, MAT_TURB_RING, COL_RINGS)
+        o = add_box(f"{prefix}_MapEdgeY{side}", x + ox, y + oy, z_pad + 20.0, pad_l, 3.6, 0.5, rot_deg, MAT_TURB_RING, COL_RINGS)
+        o.visible_shadow = False
 
-    hall_h  = 65.0 * FT_TO_M   # 19.81 m PLACEHOLDER
-    stack_h = 110.0 * FT_TO_M  # 33.53 m PLACEHOLDER
     spacing = (pad_l * 0.82) / max(n_units, 1)
-    z_pad = z_g + 0.55
-
     for k in range(n_units):
         lx = -pad_l * 0.41 + (k + 0.5) * spacing
         wx = x + lx * ca
         wy = y + lx * sa
         hsx = spacing * 0.70
         hsy = pad_w * 0.44
-        # Ribbed acoustic turbine hall
-        add_box(f"{prefix}_Hall_{k+1}", wx, wy, z_pad, hsx, hsy, hall_h, rot_deg, MAT_TURB_HALL, COL_TURBINE)
-        add_box(f"{prefix}_Roof_{k+1}", wx, wy, z_pad + hall_h, hsx - 1.5, hsy - 1.5, 0.8, rot_deg, MAT_TURB_ROOF, COL_TURBINE)
-        # Dark acoustic intake louver strip
-        add_box(f"{prefix}_Intake_{k+1}", wx, wy, z_pad + hall_h * 0.55, hsx + 0.5, hsy + 0.5, 3.4, rot_deg, MAT_DC_LOUVER, COL_TURBINE)
-        # Substation transformer skid on front side
+        # Standing-seam steel acoustic turbine hall
+        add_box(f"{prefix}_Hall_{k+1}", wx, wy, z_pad, hsx, hsy, TURBINE_HALL_H_M, rot_deg, MAT_TURB_HALL, COL_TURBINE)
+        add_box(f"{prefix}_Roof_{k+1}", wx, wy, z_pad + TURBINE_HALL_H_M, hsx - 1.4, hsy - 1.4, 0.85, rot_deg, MAT_TURB_ROOF, COL_TURBINE)
+        add_box(f"{prefix}_Intake_{k+1}", wx, wy, z_pad + TURBINE_HALL_H_M * 0.55, hsx + 0.5, hsy + 0.5, 3.5, rot_deg, MAT_DC_LOUVER, COL_TURBINE)
+        # Step-up substation transformer skid
         tx = wx + sa * (hsy * 0.65)
         ty = wy - ca * (hsy * 0.65)
         add_box(f"{prefix}_Xfmr_{k+1}", tx, ty, z_pad, hsx * 0.42, 12.0, 6.5, rot_deg, MAT_SWITCHGEAR, COL_TURBINE)
-        # Dual brushed-steel exhaust stacks with structural collars & aviation red band
+        # Dual brushed-steel exhaust stacks with structural collars & aviation warning band
         for s_off in (-spacing * 0.16, spacing * 0.16):
             sx = wx + s_off * ca - (pad_w * 0.28) * sa
             sy = wy + s_off * sa + (pad_w * 0.28) * ca
-            add_cylinder(f"{prefix}_Stack_{k+1}_{s_off:.0f}", sx, sy, z_pad, 3.1, stack_h, MAT_TURB_STACK, COL_TURBINE)
-            add_cylinder(f"{prefix}_Band_{k+1}_{s_off:.0f}",  sx, sy, z_pad + stack_h * 0.84, 3.18, 2.8, MAT_STACK_BAND, COL_TURBINE)
+            add_cylinder(f"{prefix}_Stack_{k+1}_{s_off:.0f}", sx, sy, z_pad, 3.1, TURBINE_STACK_H_M, MAT_TURB_STACK, COL_TURBINE)
+            add_cylinder(f"{prefix}_Collar_{k+1}_{s_off:.0f}", sx, sy, z_pad + TURBINE_STACK_H_M * 0.45, 3.35, 1.2, MAT_DC_PARAPET, COL_TURBINE)
+            add_cylinder(f"{prefix}_Band_{k+1}_{s_off:.0f}",  sx, sy, z_pad + TURBINE_STACK_H_M * 0.84, 3.18, 2.9, MAT_STACK_BAND, COL_TURBINE)
 
-build_turbine_complex("PowerGen_NE_EnclosedEngines", 0.660, 0.285, 760.0, 285.0, -48.0, n_units=5)
-build_turbine_complex("PowerGen_Central_10ac",       0.502, 0.478, 170.0, 125.0,  43.0, n_units=2)
+for spec in TURBINE_YARDS:
+    build_turbine_complex(*spec)
 
-# Deed Restricted Site / Former Demolition Debris Landfill
-lx, ly = uv_to_xy(0.678, 0.488)
-lz = get_elev_m(0.678, 0.488)
-add_sloped_grading_pad("DeedRestricted_Landfill_Zone", lx, ly, lz + 0.3, 150.0, 125.0,
-                       depth_m=12.0, slope_flare=18.0, rot_deg=-18.0, pad_mat=MAT_LANDFILL, col=COL_LANDFILL)
+# Deed-Restricted Former Demolition Debris Landfill (preserved outside footprint)
+lname = LANDFILL_SPEC[0]
+add_finished_pad_slab(lname, GRADED_PADS[lname], MAT_LANDFILL, COL_LANDFILL, curb_mat=MAT_BERM_GRASS)
 
 # ------------------------------------------------------------------------------
-# 6. Proposed 10-ft High, +/- 100-ft Wide Landscaped Berm + Organic Multi-Species Trees
+# 6. Realistic Multi-Species 3D Tree Prototypes (Botanical Branching + Leaf Sprays)
+#    Zero primitive cones or faceted icospheres!
 # ------------------------------------------------------------------------------
-BERM_UV_PTS = [
-    (0.365, 0.285), (0.382, 0.355), (0.394, 0.425),
-    (0.400, 0.495), (0.396, 0.565), (0.385, 0.630), (0.368, 0.680),
-]
+def add_tapered_branch(bm, p0, p1, r0, r1, segs=6):
+    """Creates a smooth tapered cylindrical limb segment from p0 to p1."""
+    vec = p1 - p0
+    length = vec.length
+    if length < 1e-4:
+        return
+    z_axis = vec.normalized()
+    up = Vector((0, 0, 1)) if abs(z_axis.z) < 0.92 else Vector((1, 0, 0))
+    x_axis = up.cross(z_axis).normalized()
+    y_axis = z_axis.cross(x_axis).normalized()
 
-def add_organic_tree(bm_trunks, bm_fol_list, wx, wy, wz, height_m, is_pine, rng):
-    # Brown trunk
-    r_tr = height_m * 0.045
-    ret_t = bmesh.ops.create_cone(bm_trunks, cap_ends=True, cap_tris=False, segments=6,
-                                  radius1=r_tr * 1.3, radius2=r_tr * 0.6, depth=height_m * 0.42)
-    for v in ret_t["verts"]:
-        v.co.x += wx
-        v.co.y += wy
-        v.co.z += wz + height_m * 0.21
+    ring0, ring1 = [], []
+    for k in range(segs):
+        ang = 2.0 * math.pi * k / segs
+        ca, sa = math.cos(ang), math.sin(ang)
+        d = x_axis * ca + y_axis * sa
+        ring0.append(bm.verts.new(p0 + d * r0))
+        ring1.append(bm.verts.new(p1 + d * r1))
+    for k in range(segs):
+        kn = (k + 1) % segs
+        f = bm.faces.new((ring0[k], ring0[kn], ring1[kn], ring1[k]))
+        f.smooth = True
+        f.material_index = 0
 
-    if is_pine:
-        bm_f = bm_fol_list[0]  # Deep pine green
-        # 3-tiered layered evergreen spruce boughs
-        tiers = [(0.30, 0.46, 0.34), (0.54, 0.38, 0.27), (0.76, 0.32, 0.19)]
-        for zf, hf, rf in tiers:
-            ret = bmesh.ops.create_cone(bm_f, cap_ends=True, cap_tris=False, segments=9,
-                                        radius1=height_m * rf * rng.uniform(0.88, 1.15),
-                                        radius2=height_m * rf * 0.12,
-                                        depth=height_m * hf)
-            for v in ret["verts"]:
-                v.co.x += wx + rng.uniform(-0.25, 0.25)
-                v.co.y += wy + rng.uniform(-0.25, 0.25)
-                v.co.z += wz + height_m * zf
+def add_leaf_rosette(bm, center, radius, rng, n_fronds=11):
+    """Creates a fine, airy cluster of small angled botanical leaf-sprigs (photorealistic up close!)."""
+    for _ in range(n_fronds):
+        rot = Euler((rng.uniform(-1.3, 1.3), rng.uniform(-1.3, 1.3), rng.uniform(0.0, math.tau))).to_matrix()
+        # Finer leaf sprig size (~0.45..0.72 of cluster radius) distributed across a 3D organic cloud
+        rx = radius * rng.uniform(0.38, 0.64)
+        ry = radius * rng.uniform(0.30, 0.56)
+        pts = [
+            Vector(( 0.0,        -ry * 0.92,  0.08 * rx)),
+            Vector(( rx * 0.88,  -ry * 0.18, -0.22 * rx)),
+            Vector(( rx * 0.52,   ry * 0.84,  0.18 * rx)),
+            Vector((-rx * 0.55,   ry * 0.86, -0.15 * rx)),
+            Vector((-rx * 0.90,  -ry * 0.16,  0.20 * rx)),
+        ]
+        off = Vector((rng.uniform(-0.78, 0.78), rng.uniform(-0.78, 0.78), rng.uniform(-0.60, 0.60))) * radius
+        vs = [bm.verts.new(center + off + (rot @ p)) for p in pts]
+        vc = bm.verts.new(center + off + (rot @ Vector((0.0, 0.0, rng.uniform(0.14, 0.34) * rx))))
+        for k in range(len(vs)):
+            kn = (k + 1) % len(vs)
+            f = bm.faces.new((vc, vs[k], vs[kn]))
+            f.smooth = True
+            f.material_index = 1
+
+def build_deciduous_prototype(name, fol_mat, height=11.0, crown_spread=0.42, crown_base=0.34, seed=1):
+    """Multi-order branching Appalachian hardwood (Oak, Maple, Tulip Poplar) with fine botanical leaf sprays."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+
+    # Main trunk (3 slightly curving segments up to crown split)
+    p0 = Vector((0.0, 0.0, -0.4))
+    p1 = Vector((rng.uniform(-0.18, 0.18), rng.uniform(-0.18, 0.18), height * crown_base * 0.55))
+    p2 = Vector((rng.uniform(-0.25, 0.25), rng.uniform(-0.25, 0.25), height * crown_base))
+    r_base = height * 0.036
+    add_tapered_branch(bm, p0, p1, r_base * 1.25, r_base * 0.85, segs=6)
+    add_tapered_branch(bm, p1, p2, r_base * 0.85, r_base * 0.62, segs=6)
+
+    # Central leader continuing into upper crown
+    p_top = Vector((rng.uniform(-0.4, 0.4), rng.uniform(-0.4, 0.4), height * 0.82))
+    add_tapered_branch(bm, p2, p_top, r_base * 0.58, r_base * 0.16, segs=5)
+
+    # Primary structural limbs radiating organically + secondary sub-branches + fine foliage sprays
+    n_limbs = rng.randint(6, 8)
+    for i in range(n_limbs):
+        ang = (math.tau * i / n_limbs) + rng.uniform(-0.32, 0.32)
+        start_t = rng.uniform(0.0, 0.65)
+        origin = p2.lerp(p_top, start_t)
+        reach = height * crown_spread * rng.uniform(0.68, 1.08) * (1.0 - 0.35 * start_t)
+        rise  = height * rng.uniform(0.18, 0.36)
+        tip = origin + Vector((math.cos(ang) * reach, math.sin(ang) * reach, rise))
+        add_tapered_branch(bm, origin, tip, r_base * 0.38 * (1.0 - 0.3 * start_t), r_base * 0.10, segs=5)
+
+        add_leaf_rosette(bm, tip, height * rng.uniform(0.14, 0.19), rng, n_fronds=11)
+
+        # 2 secondary forks per primary limb
+        for sf in (-1, 1):
+            sub_orig = origin.lerp(tip, rng.uniform(0.45, 0.78))
+            sub_ang = ang + sf * rng.uniform(0.45, 0.95)
+            sub_reach = reach * rng.uniform(0.42, 0.68)
+            sub_tip = sub_orig + Vector((math.cos(sub_ang) * sub_reach, math.sin(sub_ang) * sub_reach,
+                                         height * rng.uniform(0.06, 0.20)))
+            add_tapered_branch(bm, sub_orig, sub_tip, r_base * 0.16, r_base * 0.06, segs=4)
+            add_leaf_rosette(bm, sub_tip, height * rng.uniform(0.13, 0.18), rng, n_fronds=9)
+
+    # Crown apex & upper-canopy fill sprays for full natural deciduous silhouette
+    for k in range(10):
+        ang = math.tau * k / 10.0 + rng.uniform(-0.3, 0.3)
+        rad_xy = height * crown_spread * rng.uniform(0.10, 0.64)
+        z_pos  = height * rng.uniform(0.64, 0.96)
+        c = Vector((math.cos(ang) * rad_xy, math.sin(ang) * rad_xy, z_pos))
+        add_leaf_rosette(bm, c, height * rng.uniform(0.14, 0.20), rng, n_fronds=9)
+
+    mesh = bpy.data.meshes.new(name + "_Mesh")
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(name, mesh)
+    obj.data.materials.append(MAT_TRUNK)
+    obj.data.materials.append(fol_mat)
+    link_obj(obj, COL_TREE_PROTOS)
+    return obj
+
+def build_evergreen_prototype(name, fol_mat, height=12.0, base_spread=0.30, droop=0.14, seed=10):
+    """Dense tiered Pennsylvania conifer (White Pine, Norway Spruce, Hemlock) with fine needle sprays."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+
+    r_base = height * 0.028
+    p0 = Vector((0.0, 0.0, -0.4))
+    p_mid = Vector((rng.uniform(-0.1, 0.1), rng.uniform(-0.1, 0.1), height * 0.52))
+    p_top = Vector((rng.uniform(-0.15, 0.15), rng.uniform(-0.15, 0.15), height * 0.96))
+    add_tapered_branch(bm, p0, p_mid, r_base * 1.2, r_base * 0.55, segs=6)
+    add_tapered_branch(bm, p_mid, p_top, r_base * 0.55, r_base * 0.08, segs=5)
+
+    # 11 rich irregular tiered bough whorls with multi-sprig needle fans (feathery conifer silhouette!)
+    n_tiers = 11
+    for t in range(n_tiers):
+        frac = t / (n_tiers - 1)
+        z_tier = height * (0.16 + 0.78 * frac)
+        whorl_r = height * base_spread * (1.0 - 0.82 * (frac ** 1.12)) * rng.uniform(0.86, 1.14)
+        n_boughs = max(4, int(round(8 - 3.5 * frac)))
+        ang_offset = rng.uniform(0.0, math.tau)
+        for b in range(n_boughs):
+            ang = ang_offset + math.tau * b / n_boughs + rng.uniform(-0.26, 0.26)
+            ca, sa = math.cos(ang), math.sin(ang)
+            b_len = whorl_r * rng.uniform(0.78, 1.20)
+            dz_tip = -b_len * droop * (1.0 - 0.65 * frac) + b_len * 0.14 * frac
+            orig = Vector((0.0, 0.0, z_tier))
+            tip  = Vector((ca * b_len, sa * b_len, z_tier + dz_tip))
+
+            if t < 5:
+                add_tapered_branch(bm, orig, orig.lerp(tip, 0.72), r_base * 0.20 * (1 - 0.4 * frac), r_base * 0.05, segs=4)
+
+            dir_xy  = Vector((ca, sa, 0.0))
+            perp_xy = Vector((-sa, ca, 0.0))
+            for f_pos in (0.38, 0.68, 0.96):
+                fc = orig.lerp(tip, f_pos)
+                w_frond = max(0.32, b_len * 0.34 * (1.05 - 0.28 * f_pos))
+                l_frond = max(0.42, b_len * 0.38)
+                for tilt in (-0.34, 0.0, 0.32):
+                    up_v = Vector((0.0, 0.0, 1.0)) + perp_xy * tilt
+                    sub_off = perp_xy * (tilt * w_frond * 0.55) + Vector((0, 0, rng.uniform(-0.12, 0.12)))
+                    c_pt = fc + sub_off
+                    pts = [
+                        c_pt - dir_xy * (l_frond * 0.45) + Vector((0, 0, l_frond * 0.16)),
+                        c_pt + perp_xy * w_frond + Vector((0, 0, -w_frond * 0.26 + tilt * w_frond * 0.35)),
+                        c_pt + dir_xy * (l_frond * 0.80) + Vector((0, 0, -l_frond * 0.16)),
+                        c_pt - perp_xy * w_frond + Vector((0, 0, -w_frond * 0.26 - tilt * w_frond * 0.35)),
+                    ]
+                    vc = bm.verts.new(c_pt + up_v.normalized() * (w_frond * 0.24))
+                    vs = [bm.verts.new(p) for p in pts]
+                    for k in range(4):
+                        kn = (k + 1) % 4
+                        f = bm.faces.new((vc, vs[k], vs[kn]))
+                        f.smooth = True
+                        f.material_index = 1
+
+    add_leaf_rosette(bm, Vector((0, 0, height * 0.96)), height * 0.065, rng, n_fronds=5)
+
+    mesh = bpy.data.meshes.new(name + "_Mesh")
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(name, mesh)
+    obj.data.materials.append(MAT_TRUNK)
+    obj.data.materials.append(fol_mat)
+    link_obj(obj, COL_TREE_PROTOS)
+    return obj
+
+# Build 7 distinct Pennsylvania tree prototypes (~10-12m nominal height; scaled via Geometry Nodes)
+build_deciduous_prototype("Proto_RedOak",       MAT_FOL_OAK,     height=11.5, crown_spread=0.44, crown_base=0.34, seed=101)
+build_deciduous_prototype("Proto_SugarMaple",   MAT_FOL_MAPLE,   height=10.8, crown_spread=0.40, crown_base=0.32, seed=202)
+build_deciduous_prototype("Proto_TulipPoplar",  MAT_FOL_POPLAR,  height=13.0, crown_spread=0.34, crown_base=0.40, seed=303)
+build_deciduous_prototype("Proto_RedMaple",     MAT_FOL_RMAPLE,  height=9.8,  crown_spread=0.38, crown_base=0.30, seed=404)
+build_evergreen_prototype("Proto_WhitePine",    MAT_FOL_WPINE,   height=12.5, base_spread=0.30, droop=0.10, seed=505)
+build_evergreen_prototype("Proto_NorwaySpruce", MAT_FOL_SPRUCE,  height=11.5, base_spread=0.28, droop=0.22, seed=606)
+build_evergreen_prototype("Proto_Hemlock",      MAT_FOL_HEMLOCK, height=10.5, base_spread=0.31, droop=0.18, seed=707)
+
+# ------------------------------------------------------------------------------
+# 7. Proposed 10-ft High, +/- 100-ft Wide Berm + Geometry Nodes Forest Scattering
+# ------------------------------------------------------------------------------
+def build_gn_tree_scatter_modifier(obj, mod_name, proto_col, density_attr, dist_min, density_max,
+                                   scale_min, scale_max, seed, keep_emitter_mesh=True):
+    """Attaches a procedural Geometry Nodes multi-species tree scatter modifier."""
+    ng = bpy.data.node_groups.new(mod_name + "_Tree", 'GeometryNodeTree')
+    ng.interface.new_socket(name="Geometry", in_out='INPUT',  socket_type='NodeSocketGeometry')
+    ng.interface.new_socket(name="Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
+
+    n_in   = ng.nodes.new("NodeGroupInput")
+    n_out  = ng.nodes.new("NodeGroupOutput")
+
+    # Read vertex density attribute
+    n_attr = ng.nodes.new("GeometryNodeInputNamedAttribute")
+    n_attr.data_type = 'FLOAT'
+    n_attr.inputs["Name"].default_value = density_attr
+
+    # Organic clustering noise modulation (breaks up uniform grids into natural PA groves)
+    n_pos  = ng.nodes.new("GeometryNodeInputPosition")
+    n_nois = ng.nodes.new("ShaderNodeTexNoise")
+    n_nois.inputs["Scale"].default_value = 0.014
+    n_nois.inputs["Detail"].default_value = 3.0
+    ng.links.new(n_pos.outputs["Position"], n_nois.inputs["Vector"])
+
+    n_mr   = ng.nodes.new("ShaderNodeMapRange")
+    n_mr.inputs["From Min"].default_value = 0.28
+    n_mr.inputs["From Max"].default_value = 0.72
+    n_mr.inputs["To Min"].default_value = 0.48
+    n_mr.inputs["To Max"].default_value = 1.00
+    ng.links.new(n_nois.outputs["Fac"], n_mr.inputs["Value"])
+
+    n_mul  = ng.nodes.new("ShaderNodeMath")
+    n_mul.operation = 'MULTIPLY'
+    ng.links.new(n_attr.outputs["Attribute"], n_mul.inputs[0])
+    ng.links.new(n_mr.outputs["Result"], n_mul.inputs[1])
+
+    # Poisson Disk point distribution (prevents overlapping trunks!)
+    n_dist = ng.nodes.new("GeometryNodeDistributePointsOnFaces")
+    n_dist.distribute_method = 'POISSON'
+    n_dist.inputs["Distance Min"].default_value = dist_min
+    n_dist.inputs["Density Max"].default_value  = density_max
+    n_dist.inputs["Seed"].default_value         = seed
+    ng.links.new(n_in.outputs["Geometry"], n_dist.inputs["Mesh"])
+    ng.links.new(n_mul.outputs["Value"],   n_dist.inputs["Density Factor"])
+
+    # Prototype collection (Separate Children = True for multi-species Pick Instance)
+    n_col  = ng.nodes.new("GeometryNodeCollectionInfo")
+    n_col.inputs["Collection"].default_value        = proto_col
+    n_col.inputs["Separate Children"].default_value = True
+    n_col.inputs["Reset Children"].default_value    = True
+
+    def _enabled_sock(sockets, name):
+        return next(s for s in sockets if s.name == name and s.enabled)
+
+    # Random Z rotation + slight organic trunk lean (+/- 4 deg)
+    n_rz = ng.nodes.new("FunctionNodeRandomValue")
+    n_rz.data_type = 'FLOAT'
+    _enabled_sock(n_rz.inputs, "Min").default_value = 0.0
+    _enabled_sock(n_rz.inputs, "Max").default_value = math.tau
+    n_rz.inputs["Seed"].default_value = seed + 11
+
+    n_rx = ng.nodes.new("FunctionNodeRandomValue")
+    n_rx.data_type = 'FLOAT'
+    _enabled_sock(n_rx.inputs, "Min").default_value = -0.07
+    _enabled_sock(n_rx.inputs, "Max").default_value =  0.07
+    n_rx.inputs["Seed"].default_value = seed + 23
+
+    n_ry = ng.nodes.new("FunctionNodeRandomValue")
+    n_ry.data_type = 'FLOAT'
+    _enabled_sock(n_ry.inputs, "Min").default_value = -0.07
+    _enabled_sock(n_ry.inputs, "Max").default_value =  0.07
+    n_ry.inputs["Seed"].default_value = seed + 37
+
+    n_rot_c = ng.nodes.new("ShaderNodeCombineXYZ")
+    ng.links.new(_enabled_sock(n_rx.outputs, "Value"), n_rot_c.inputs["X"])
+    ng.links.new(_enabled_sock(n_ry.outputs, "Value"), n_rot_c.inputs["Y"])
+    ng.links.new(_enabled_sock(n_rz.outputs, "Value"), n_rot_c.inputs["Z"])
+
+    # Random scale (slight natural crown width vs height variation)
+    n_sc_z = ng.nodes.new("FunctionNodeRandomValue")
+    n_sc_z.data_type = 'FLOAT'
+    _enabled_sock(n_sc_z.inputs, "Min").default_value = scale_min
+    _enabled_sock(n_sc_z.inputs, "Max").default_value = scale_max
+    n_sc_z.inputs["Seed"].default_value = seed + 47
+
+    n_sc_xy_f = ng.nodes.new("FunctionNodeRandomValue")
+    n_sc_xy_f.data_type = 'FLOAT'
+    _enabled_sock(n_sc_xy_f.inputs, "Min").default_value = 0.88
+    _enabled_sock(n_sc_xy_f.inputs, "Max").default_value = 1.14
+    n_sc_xy_f.inputs["Seed"].default_value = seed + 59
+
+    n_sc_xy = ng.nodes.new("ShaderNodeMath")
+    n_sc_xy.operation = 'MULTIPLY'
+    ng.links.new(_enabled_sock(n_sc_z.outputs, "Value"),    n_sc_xy.inputs[0])
+    ng.links.new(_enabled_sock(n_sc_xy_f.outputs, "Value"), n_sc_xy.inputs[1])
+
+    n_sc_c = ng.nodes.new("ShaderNodeCombineXYZ")
+    ng.links.new(n_sc_xy.outputs["Value"],             n_sc_c.inputs["X"])
+    ng.links.new(n_sc_xy.outputs["Value"],             n_sc_c.inputs["Y"])
+    ng.links.new(_enabled_sock(n_sc_z.outputs, "Value"), n_sc_c.inputs["Z"])
+
+    # Random species index across all prototypes in COL_TREE_PROTOS
+    n_idx = ng.nodes.new("FunctionNodeRandomValue")
+    n_idx.data_type = 'INT'
+    _enabled_sock(n_idx.inputs, "Min").default_value = 0
+    _enabled_sock(n_idx.inputs, "Max").default_value = max(0, len(proto_col.objects) - 1)
+    n_idx.inputs["Seed"].default_value = seed + 71
+
+    # Instance prototypes onto distributed points
+    n_inst = ng.nodes.new("GeometryNodeInstanceOnPoints")
+    n_inst.inputs["Pick Instance"].default_value = True
+    ng.links.new(n_dist.outputs["Points"],            n_inst.inputs["Points"])
+    ng.links.new(n_col.outputs["Instances"],          n_inst.inputs["Instance"])
+    ng.links.new(_enabled_sock(n_idx.outputs, "Value"), n_inst.inputs["Instance Index"])
+    ng.links.new(n_rot_c.outputs["Vector"],           n_inst.inputs["Rotation"])
+    ng.links.new(n_sc_c.outputs["Vector"],            n_inst.inputs["Scale"])
+
+    if keep_emitter_mesh:
+        n_join = ng.nodes.new("GeometryNodeJoinGeometry")
+        ng.links.new(n_in.outputs["Geometry"],    n_join.inputs["Geometry"])
+        ng.links.new(n_inst.outputs["Instances"], n_join.inputs["Geometry"])
+        ng.links.new(n_join.outputs["Geometry"],  n_out.inputs["Geometry"])
     else:
-        bm_f = bm_fol_list[rng.randint(1, len(bm_fol_list) - 1)]
-        # Organic multi-lobe deciduous oak/maple crown (4-5 overlapping puffs)
-        n_puffs = rng.randint(4, 5)
-        base_r = height_m * rng.uniform(0.24, 0.31)
-        for p in range(n_puffs):
-            ang = 2.0 * math.pi * p / n_puffs + rng.uniform(-0.4, 0.4)
-            dist = 0.0 if p == 0 else base_r * rng.uniform(0.45, 0.85)
-            pr = base_r * (1.05 if p == 0 else rng.uniform(0.68, 0.92))
-            pz = wz + height_m * (0.68 if p == 0 else rng.uniform(0.54, 0.78))
-            ret = bmesh.ops.create_icosphere(bm_f, subdivisions=2, radius=pr)
-            for v in ret["verts"]:
-                # Slight organic squash & jitter
-                v.co.x += wx + math.cos(ang) * dist
-                v.co.y += wy + math.sin(ang) * dist
-                v.co.z = pz + v.co.z * rng.uniform(0.75, 0.95)
+        ng.links.new(n_inst.outputs["Instances"], n_out.inputs["Geometry"])
 
-def build_berm_and_organic_trees():
+    mod = obj.modifiers.new(name=mod_name, type='NODES')
+    mod.node_group = ng
+    return obj
+
+def build_berm_and_gn_forest():
+    # A. Smooth curved 10-ft high, +/- 100-ft wide landscaped earthen berm
     xy_pts = [uv_to_xy(u, v) for u, v in BERM_UV_PTS]
-    dense = []
+    berm_dense = []
     for i in range(len(xy_pts) - 1):
         p0 = Vector((xy_pts[i][0], xy_pts[i][1]))
         p1 = Vector((xy_pts[i + 1][0], xy_pts[i + 1][1]))
-        steps = max(2, int((p1 - p0).length / 12.0))
+        steps = max(2, int((p1 - p0).length / 10.0))
         for s in range(steps):
             p = p0.lerp(p1, s / steps)
-            dense.append((p.x, p.y))
-    dense.append(xy_pts[-1])
+            berm_dense.append((p.x, p.y))
+    berm_dense.append(xy_pts[-1])
 
-    berm_h     = 10.0 * FT_TO_M  # 3.048 m (EXACT LANGAN SPEC)
-    half_base  = 50.0 * FT_TO_M  # 15.24 m (+/- 100 ft wide, EXACT LANGAN SPEC)
-    half_crest = 12.0 * FT_TO_M
-
+    # 8-point rounded civil earthwork cross-section (tucks cleanly into hillside)
+    profile = [
+        (-BERM_HALF_BASE_M * 1.15, -1.80, 0.0),
+        (-BERM_HALF_BASE_M * 0.80,  0.65, 0.35),
+        (-BERM_HALF_CREST_M * 1.45, BERM_HEIGHT_M * 0.86, 0.85),
+        (-BERM_HALF_CREST_M * 0.70, BERM_HEIGHT_M, 1.00),
+        ( BERM_HALF_CREST_M * 0.70, BERM_HEIGHT_M, 1.00),
+        ( BERM_HALF_CREST_M * 1.45, BERM_HEIGHT_M * 0.86, 0.85),
+        ( BERM_HALF_BASE_M * 0.80,  0.65, 0.35),
+        ( BERM_HALF_BASE_M * 1.15, -1.80, 0.0),
+    ]
     bm = bmesh.new()
     rings = []
-    for idx, (px, py) in enumerate(dense):
+    berm_dens_vals = []
+    for idx, (px, py) in enumerate(berm_dense):
         if idx == 0:
-            tx, ty = dense[1][0] - px, dense[1][1] - py
-        elif idx == len(dense) - 1:
-            tx, ty = px - dense[-2][0], py - dense[-2][1]
+            tx, ty = berm_dense[1][0] - px, berm_dense[1][1] - py
+        elif idx == len(berm_dense) - 1:
+            tx, ty = px - berm_dense[-2][0], py - berm_dense[-2][1]
         else:
-            tx, ty = dense[idx + 1][0] - dense[idx - 1][0], dense[idx + 1][1] - dense[idx - 1][1]
+            tx, ty = berm_dense[idx + 1][0] - berm_dense[idx - 1][0], berm_dense[idx + 1][1] - berm_dense[idx - 1][1]
         tl = math.hypot(tx, ty) or 1.0
         nx, ny = -ty / tl, tx / tl
-        profile = [(-half_base, -2.0), (-half_crest, berm_h), (half_crest, berm_h), (half_base, -2.0)]
-        rings.append([bm.verts.new((px + nx * off, py + ny * off, get_elev_xy(px + nx * off, py + ny * off) + dz)) for off, dz in profile])
+        ring = []
+        for off, dz, dens in profile:
+            wx, wy = px + nx * off, py + ny * off
+            ring.append(bm.verts.new((wx, wy, get_elev_xy(wx, wy) + dz)))
+            berm_dens_vals.append(dens)
+        rings.append(ring)
+
     for i in range(len(rings) - 1):
-        for k in range(3):
+        for k in range(len(profile) - 1):
             f = bm.faces.new((rings[i][k], rings[i][k + 1], rings[i + 1][k + 1], rings[i + 1][k]))
             f.smooth = True
 
     mesh = bpy.data.meshes.new("Langan_10ft_Berm_Mesh")
     bm.to_mesh(mesh)
     bm.free()
-    obj = bpy.data.objects.new("Langan_10ft_High_100ft_Wide_Berm", mesh)
-    obj.data.materials.append(MAT_BERM_GRASS)
-    link_obj(obj, COL_BERM)
+    attr_b = mesh.attributes.new(name="berm_tree_density", type='FLOAT', domain='POINT')
+    attr_b.data.foreach_set("value", berm_dens_vals)
 
-    # Organic multi-species trees along berm + naturalistic woodland groves along western residential ridge!
-    rng = random.Random(101)
-    bm_trunks = bmesh.new()
-    bm_fol = [bmesh.new() for _ in MAT_FOLIAGE]
+    berm_obj = bpy.data.objects.new("Langan_10ft_High_100ft_Wide_Berm", mesh)
+    berm_obj.data.materials.append(MAT_BERM_GRASS)
+    link_obj(berm_obj, COL_BERM)
 
-    # A. Dense staggered multi-species tree screening along the 10-ft berm
-    for idx, (px, py) in enumerate(dense):
-        if idx < len(dense) - 1:
-            tx, ty = dense[idx + 1][0] - px, dense[idx + 1][1] - py
-        else:
-            tx, ty = px - dense[-2][0], py - dense[-2][1]
-        tl = math.hypot(tx, ty) or 1.0
-        nx, ny = -ty / tl, tx / tl
-        for lateral in (-11.0, -4.0, 3.5, 10.5):
-            if rng.random() < 0.28:
-                continue
-            wx = px + nx * (lateral + rng.uniform(-2.2, 2.2)) + rng.uniform(-3.5, 3.5)
-            wy = py + ny * (lateral + rng.uniform(-2.2, 2.2)) + rng.uniform(-3.5, 3.5)
-            wz = get_elev_xy(wx, wy) + berm_h * (0.95 if abs(lateral) < 5.0 else 0.45)
-            h_tree = rng.uniform(7.6, 10.4)  # 25-34 ft PLACEHOLDER
-            add_organic_tree(bm_trunks, bm_fol, wx, wy, wz, h_tree, rng.random() < 0.48, rng)
+    # Geometry Nodes dense multi-species screening trees on the 10-ft berm (25-34 ft placeholder scale)
+    # Prototypes average ~11.2m tall -> scale 0.68..0.94 gives 7.6m..10.5m (25..34 ft)!
+    build_gn_tree_scatter_modifier(
+        berm_obj, "GN_Berm_Tree_Screen", COL_TREE_PROTOS, "berm_tree_density",
+        dist_min=5.8, density_max=0.042, scale_min=0.68, scale_max=0.94,
+        seed=101, keep_emitter_mesh=True
+    )
 
-    # B. Naturalistic wooded ridge & neighborhood trees in View 2 foreground (western slope between homes & berm)
-    for _ in range(160):
-        u = rng.uniform(0.285, 0.375)
-        v = rng.uniform(0.320, 0.560)
-        wx, wy = uv_to_xy(u, v)
-        # Keep clear right in front of View 2 camera lens (u=0.300, v=0.375)
-        cam2_x, cam2_y = uv_to_xy(0.300, 0.375)
-        if math.hypot(wx - cam2_x, wy - cam2_y) < 35.0:
-            continue
-        wz = get_elev_xy(wx, wy)
-        h_tree = rng.uniform(8.5, 13.5)
-        add_organic_tree(bm_trunks, bm_fol, wx, wy, wz, h_tree, rng.random() < 0.32, rng)
+    # B. Satellite-guided Peninsula Hills & Western Ridge Forest via Geometry Nodes
+    # Load 4K satellite image pixels to match real forested hills vs cleared yards/meadows!
+    sat_img = bpy.data.images.get("sat_site_3857_4k.png")
+    if sat_img is None:
+        sat_path = os.path.join(GIS_DIR, "sat_site_3857_4k.png")
+        sat_img = bpy.data.images.load(sat_path)
+    sat_w, sat_h = sat_img.size
+    # Read pixels as (H, W, 4) float32 array (Blender image pixels start at bottom-left, v=0 at bottom)
+    sat_px = np.empty(sat_w * sat_h * 4, dtype=np.float32)
+    sat_img.pixels.foreach_get(sat_px)
+    sat_rgb = sat_px.reshape((sat_h, sat_w, 4))[:, :, :3]
 
-    m_tr = bpy.data.meshes.new("Organic_Trees_Trunks_Mesh")
-    bm_trunks.to_mesh(m_tr)
-    bm_trunks.free()
-    o_tr = bpy.data.objects.new("Organic_Trees_Trunks", m_tr)
-    o_tr.data.materials.append(MAT_TRUNK)
-    link_obj(o_tr, COL_BERM)
+    # Precompute home exclusion points, road segments, and berm segments for fast vectorized masking
+    home_xy = []
+    for b in OSM_BLDGS:
+        u, v = b["u"], b["v"]
+        if (0.14 <= u <= 0.36 and 0.24 <= v <= 0.68) or (0.33 <= u <= 0.46 and 0.72 <= v <= 0.94):
+            home_xy.append(uv_to_xy(u, v))
+    home_xy = np.array(home_xy, dtype=np.float32) if home_xy else np.zeros((0, 2), dtype=np.float32)
 
-    for idx, (bmm, mat) in enumerate(zip(bm_fol, MAT_FOLIAGE)):
-        m = bpy.data.meshes.new(f"Organic_Trees_Canopy_{idx}_Mesh")
-        bmm.to_mesh(m)
-        bmm.free()
-        o = bpy.data.objects.new(f"Organic_Trees_Canopy_{idx}", m)
-        o.data.materials.append(mat)
-        link_obj(o, COL_BERM)
+    road_pts = []
+    for _, rpts, _ in ROAD_SPECS:
+        rxy = [uv_to_xy(u, v) for u, v in rpts]
+        for i in range(len(rxy) - 1):
+            p0, p1 = Vector(rxy[i]), Vector(rxy[i + 1])
+            steps = max(2, int((p1 - p0).length / 10.0))
+            for s in range(steps + 1):
+                p = p0.lerp(p1, s / steps)
+                road_pts.append((p.x, p.y))
+    road_pts = np.array(road_pts, dtype=np.float32)
+    berm_pts_np = np.array(berm_dense, dtype=np.float32)
 
-build_berm_and_organic_trees()
+    # Build lightweight emitter grid matching graded terrain (220 x 156 = 34k faces, very fast GN!)
+    fnx, fny = 220, 156
+    u_vec = np.linspace(0.0, 1.0, fnx, dtype=np.float32)
+    v_vec = np.linspace(0.0, 1.0, fny, dtype=np.float32)
+    uu, vv = np.meshgrid(u_vec, v_vec)
+    xx = (uu - 0.5) * WIDTH_M
+    yy = (0.5 - vv) * HEIGHT_M
+
+    # Sample satellite color at each emitter vertex (note Blender image row 0 is bottom = v=1.0)
+    px_i = np.clip((uu * (sat_w - 1)).astype(np.int32), 0, sat_w - 1)
+    px_j = np.clip(((1.0 - vv) * (sat_h - 1)).astype(np.int32), 0, sat_h - 1)
+    rgb = sat_rgb[px_j, px_i]
+    lum = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+    exg = rgb[:, :, 1] - 0.5 * (rgb[:, :, 0] + rgb[:, :, 2])
+
+    # Forest density from satellite dark-green canopy signature
+    dens = np.where((lum < 0.23) & (exg > 0.055), 1.00,
+           np.where((lum < 0.29) & (exg > 0.042), 0.62,
+           np.where((lum < 0.35) & (exg > 0.032), 0.22, 0.0)))
+    dens = dens.astype(np.float32)
+
+    # Sample graded terrain elevation & mask out Youghiogheny River channel
+    zz = np.zeros_like(xx, dtype=np.float32)
+    for j in range(fny):
+        for i in range(fnx):
+            zz[j, i] = get_elev_m(float(uu[j, i]), float(vv[j, i]))
+    z_water = 2.05 + 1.40 * (0.55 * uu + 0.45 * vv)
+    dens = np.where(zz < z_water + 3.2, 0.0, dens)
+
+    # Mask out all graded pads (+12m clearance), while BOOSTING screening trees along outer cut/fill embankment toes!
+    for p in GRADED_PADS.values():
+        rad = math.radians(p["rot_deg"])
+        ca, sa = math.cos(rad), math.sin(rad)
+        dx = xx - p["cx"]
+        dy = yy - p["cy"]
+        lx =  dx * ca + dy * sa
+        ly = -dx * sa + dy * ca
+        qx = np.maximum(np.abs(lx) - p["hx"], 0.0)
+        qy = np.maximum(np.abs(ly) - p["hy"], 0.0)
+        dist = np.sqrt(qx * qx + qy * qy)
+        # Clear pad interior + perimeter service aisle
+        dens = np.where(dist < 13.0, 0.0, dens)
+        # Lush screening tree belt along outer graded embankment slopes (softens transitions in View 2 & View 4!)
+        if p["kind"] in ("bloom", "dc", "turbine"):
+            belt = (dist >= 15.0) & (dist <= 46.0) & (zz > z_water + 4.5)
+            dens = np.where(belt, np.maximum(dens, 0.88), dens)
+
+    # Mask out 10-ft berm footprint (berm has its own dedicated GN scatter)
+    pts_flat = np.stack([xx.ravel(), yy.ravel()], axis=1)
+    d2_berm = np.min(((pts_flat[:, None, :] - berm_pts_np[None, :, :]) ** 2).sum(axis=2), axis=1).reshape(xx.shape)
+    dens = np.where(d2_berm < (BERM_HALF_BASE_M * 1.15) ** 2, 0.0, dens)
+
+    # Mask out campus access roads (+11m clearance)
+    d2_road = np.min(((pts_flat[:, None, :] - road_pts[None, :, :]) ** 2).sum(axis=2), axis=1).reshape(xx.shape)
+    dens = np.where(d2_road < 12.0 ** 2, 0.0, dens)
+
+    # Mask out residential home yards (+13m around every OSM home, keeping neighborhood shade trees between houses)
+    if len(home_xy) > 0:
+        # Chunked distance check to keep RAM tiny
+        min_d2_home = np.full(len(pts_flat), 1e12, dtype=np.float32)
+        chunk = 128
+        for s in range(0, len(home_xy), chunk):
+            sub = home_xy[s:s + chunk]
+            d2 = np.min(((pts_flat[:, None, :] - sub[None, :, :]) ** 2).sum(axis=2), axis=1)
+            min_d2_home = np.minimum(min_d2_home, d2)
+        dens = np.where(min_d2_home.reshape(xx.shape) < 13.5 ** 2, 0.0, dens)
+
+    # Sightline clearance right in front of View 2 camera (u=0.298, v=0.376 looking toward u=0.525, v=0.440)
+    c2_x, c2_y = uv_to_xy(0.298, 0.376)
+    t2_x, t2_y = uv_to_xy(0.525, 0.440)
+    v2_dx, v2_dy = t2_x - c2_x, t2_y - c2_y
+    v2_len = math.hypot(v2_dx, v2_dy)
+    ux_c2, uy_c2 = v2_dx / v2_len, v2_dy / v2_len
+    rx_c2 = xx - c2_x
+    ry_c2 = yy - c2_y
+    dist_c2 = np.sqrt(rx_c2 * rx_c2 + ry_c2 * ry_c2)
+    along_c2 = rx_c2 * ux_c2 + ry_c2 * uy_c2
+    perp_c2  = np.abs(-rx_c2 * uy_c2 + ry_c2 * ux_c2)
+    # Clear 36m immediate foreground around lens + narrow central sightline window out to 145m
+    in_c2_clear = (dist_c2 < 38.0) | ((along_c2 > 0.0) & (along_c2 < 145.0) & (perp_c2 < along_c2 * 0.24 + 12.0))
+    dens = np.where(in_c2_clear, 0.0, dens)
+
+    # Slightly thin distant outer edges (beyond peninsula & immediate hills) so total instance count stays crisp & fast
+    edge_fade = np.clip((np.minimum(np.minimum(uu, 1.0 - uu), np.minimum(vv, 1.0 - vv)) - 0.02) / 0.06, 0.0, 1.0)
+    dens *= edge_fade
+
+    # Build emitter mesh for Geometry Nodes forest scatter
+    bm_f = bmesh.new()
+    fgrid = []
+    for j in range(fny):
+        row = []
+        for i in range(fnx):
+            row.append(bm_f.verts.new((float(xx[j, i]), float(yy[j, i]), float(zz[j, i]) - 0.25)))
+        fgrid.append(row)
+    for j in range(fny - 1):
+        for i in range(fnx - 1):
+            bm_f.faces.new((fgrid[j][i], fgrid[j + 1][i], fgrid[j + 1][i + 1], fgrid[j][i + 1]))
+
+    fmesh = bpy.data.meshes.new("Peninsula_Forest_Emitter_Mesh")
+    bm_f.to_mesh(fmesh)
+    bm_f.free()
+    attr_f = fmesh.attributes.new(name="tree_density", type='FLOAT', domain='POINT')
+    attr_f.data.foreach_set("value", dens.ravel().tolist())
+
+    forest_obj = bpy.data.objects.new("Peninsula_Hills_Forest_GN", fmesh)
+    link_obj(forest_obj, COL_BERM)
+
+    # Geometry Nodes peninsula & ridge forest scatter (Poisson disk ~10.5m spacing -> ~7,500-9,500 trees!)
+    build_gn_tree_scatter_modifier(
+        forest_obj, "GN_Peninsula_Forest_Scatter", COL_TREE_PROTOS, "tree_density",
+        dist_min=10.5, density_max=0.011, scale_min=0.82, scale_max=1.42,
+        seed=404, keep_emitter_mesh=False
+    )
+    return berm_obj, forest_obj
+
+BERM_OBJ, FOREST_OBJ = build_berm_and_gn_forest()
 
 # ------------------------------------------------------------------------------
-# 7. Real OSM Residential Homes (Architectural Siding, Shingle Roofs & Windows)
+# 8. Detailed OSM Residential Homes (Clapboard Siding, Gable/Hip Shingle Roofs,
+#    Window Trim/Glazing, Foundations, Chimneys & Foreground Porches)
 # ------------------------------------------------------------------------------
+def add_gable_roof_to_bmesh(bm_roof, bm_trim, x, y, z_eave, sx, sy, ridge_h, ca, sa):
+    """True pitched gable roof with eaves overhang & crisp white fascia trim."""
+    oh = 0.65
+    hx, hy = sx * 0.5 + oh, sy * 0.5 + oh
+    pts_local = [
+        (-hx, -hy, 0.0), ( hx, -hy, 0.0), ( hx,  hy, 0.0), (-hx,  hy, 0.0),  # 0..3 eaves
+        (-hx,  0.0, ridge_h), ( hx,  0.0, ridge_h),                          # 4..5 ridge
+    ]
+    def to_w(p):
+        return (x + p[0] * ca - p[1] * sa, y + p[0] * sa + p[1] * ca, z_eave + p[2])
+
+    vs = [bm_roof.verts.new(to_w(p)) for p in pts_local]
+    # Two pitched roof slopes + two gable ends + soffit underside
+    bm_roof.faces.new((vs[0], vs[1], vs[5], vs[4]))
+    bm_roof.faces.new((vs[2], vs[3], vs[4], vs[5]))
+    bm_roof.faces.new((vs[0], vs[4], vs[3]))
+    bm_roof.faces.new((vs[1], vs[2], vs[5]))
+    bm_roof.faces.new((vs[3], vs[2], vs[1], vs[0]))
+
+    # Thin white fascia trim along eaves
+    for side in (-1, 1):
+        ret = bmesh.ops.create_cube(bm_trim, size=1.0)
+        for vt in ret["verts"]:
+            px = vt.co.x * (sx + oh * 2.05)
+            py = side * (hy + 0.05) + vt.co.y * 0.14
+            pz = vt.co.z * 0.28
+            vt.co.x = x + px * ca - py * sa
+            vt.co.y = y + px * sa + py * ca
+            vt.co.z = z_eave - 0.05 + pz
+
+def add_hip_roof_to_bmesh(bm_roof, bm_trim, x, y, z_eave, sx, sy, ridge_h, ca, sa):
+    """Architectural hip roof with eaves overhang & white fascia trim."""
+    oh = 0.65
+    hx, hy = sx * 0.5 + oh, sy * 0.5 + oh
+    rx = max(0.8, hx - hy * 0.72)
+    pts_local = [
+        (-hx, -hy, 0.0), ( hx, -hy, 0.0), ( hx,  hy, 0.0), (-hx,  hy, 0.0),
+        (-rx, 0.0, ridge_h), ( rx, 0.0, ridge_h),
+    ]
+    def to_w(p):
+        return (x + p[0] * ca - p[1] * sa, y + p[0] * sa + p[1] * ca, z_eave + p[2])
+
+    vs = [bm_roof.verts.new(to_w(p)) for p in pts_local]
+    bm_roof.faces.new((vs[0], vs[1], vs[5], vs[4]))
+    bm_roof.faces.new((vs[2], vs[3], vs[4], vs[5]))
+    bm_roof.faces.new((vs[0], vs[4], vs[3]))
+    bm_roof.faces.new((vs[1], vs[2], vs[5]))
+    bm_roof.faces.new((vs[3], vs[2], vs[1], vs[0]))
+
+    for side in (-1, 1):
+        ret = bmesh.ops.create_cube(bm_trim, size=1.0)
+        for vt in ret["verts"]:
+            px = vt.co.x * (sx + oh * 2.05)
+            py = side * (hy + 0.05) + vt.co.y * 0.14
+            pz = vt.co.z * 0.28
+            vt.co.x = x + px * ca - py * sa
+            vt.co.y = y + px * sa + py * ca
+            vt.co.z = z_eave - 0.05 + pz
+
 def build_nearby_homes():
     rng = random.Random(77)
     bm_walls = [bmesh.new() for _ in MAT_HOME_WALLS]
-    bm_roof  = bmesh.new()
+    bm_roofs = [bmesh.new() for _ in MAT_HOME_ROOFS]
+    bm_trim  = bmesh.new()
+    bm_found = bmesh.new()
     bm_win   = bmesh.new()
+    bm_chim  = bmesh.new()
     count = 0
 
     for b in OSM_BLDGS:
@@ -918,76 +2412,133 @@ def build_nearby_homes():
         x, y = uv_to_xy(u, v)
         z = get_elev_m(u, v)
         w_idx = rng.randint(0, len(bm_walls) - 1)
-        sx = rng.uniform(11.0, 14.5)
-        sy = rng.uniform(8.5, 11.0)
-        sh = rng.uniform(5.8, 7.2)
-        rot = rng.uniform(-0.35, 0.35)
+        r_idx = rng.randint(0, len(bm_roofs) - 1)
+        sx = rng.uniform(11.0, 15.0)
+        sy = rng.uniform(8.2, 11.2)
+        sh = rng.uniform(5.6, 7.0)       # ~25 ft total with pitched roof (placeholder)
+        ridge_h = rng.uniform(2.6, 3.6)
+        rot = rng.uniform(-0.38, 0.38)
         ca, sa = math.cos(rot), math.sin(rot)
 
-        # House body seated cleanly into slope
+        # Embedded concrete/block foundation skirt (zero floating corners on PA slopes)
+        ret_f = bmesh.ops.create_cube(bm_found, size=1.0)
+        for vt in ret_f["verts"]:
+            px, py = vt.co.x * (sx + 0.15), vt.co.y * (sy + 0.15)
+            vt.co.x = x + px * ca - py * sa
+            vt.co.y = y + px * sa + py * ca
+            vt.co.z = z - 3.6 + (vt.co.z + 0.5) * 4.4
+
+        # Main clapboard/brick house body
         ret = bmesh.ops.create_cube(bm_walls[w_idx], size=1.0)
         for vt in ret["verts"]:
             px, py = vt.co.x * sx, vt.co.y * sy
             vt.co.x = x + px * ca - py * sa
             vt.co.y = y + px * sa + py * ca
-            vt.co.z = z - 3.0 + (vt.co.z + 0.5) * (sh + 3.0)
+            vt.co.z = z + 0.65 + (vt.co.z + 0.5) * (sh - 0.65)
 
-        # Architectural dark shingle pitched roof with eaves overhang
-        ret_r = bmesh.ops.create_cone(bm_roof, cap_ends=True, cap_tris=False, segments=4,
-                                      radius1=math.hypot(sx, sy) * 0.56, radius2=0.35, depth=3.4)
-        for vt in ret_r["verts"]:
-            # Align square pyramid with house axes
-            rx = (vt.co.x - vt.co.y) * 0.7071 * (sx / max(sx, sy) + 0.12)
-            ry = (vt.co.x + vt.co.y) * 0.7071 * (sy / max(sx, sy) + 0.12)
-            vt.co.x = x + rx * ca - ry * sa
-            vt.co.y = y + rx * sa + ry * ca
-            vt.co.z = z + sh + (vt.co.z + 1.7)
+        # Varied gable & hip architectural shingle roofs with overhangs & white fascia
+        if rng.random() < 0.62:
+            add_gable_roof_to_bmesh(bm_roofs[r_idx], bm_trim, x, y, z + sh, sx, sy, ridge_h, ca, sa)
+        else:
+            add_hip_roof_to_bmesh(bm_roofs[r_idx], bm_trim, x, y, z + sh, sx, sy, ridge_h, ca, sa)
 
-        # Subtle dark window bands on upper/lower stories for foreground western homes
-        if 0.25 <= u <= 0.35 and 0.30 <= v <= 0.55:
-            ret_w = bmesh.ops.create_cube(bm_win, size=1.0)
-            for vt in ret_w["verts"]:
-                px, py = vt.co.x * (sx * 0.65), vt.co.y * (sy + 0.15)
+        # Brick chimney on ~65% of homes
+        if rng.random() < 0.65:
+            chx = rng.choice([-1, 1]) * sx * 0.28
+            chy = rng.choice([-1, 1]) * sy * 0.22
+            ret_ch = bmesh.ops.create_cube(bm_chim, size=1.0)
+            for vt in ret_ch["verts"]:
+                px, py = chx + vt.co.x * 0.95, chy + vt.co.y * 0.95
                 vt.co.x = x + px * ca - py * sa
                 vt.co.y = y + px * sa + py * ca
-                vt.co.z = z + sh * 0.62 + vt.co.z * 1.3
+                vt.co.z = z + sh * 0.7 + (vt.co.z + 0.5) * (ridge_h + 1.9)
+
+        # Detailed multi-window facades + white trim + attached garage/porch for foreground western ridge homes
+        if 0.24 <= u <= 0.355 and 0.28 <= v <= 0.58:
+            for story_z in (z + 2.3, z + sh - 1.55):
+                for wx_f in (-0.30, 0.0, 0.30):
+                    for side in (-1, 1):
+                        # White window frame
+                        ret_fr = bmesh.ops.create_cube(bm_trim, size=1.0)
+                        for vt in ret_fr["verts"]:
+                            px = wx_f * sx + vt.co.x * 1.45
+                            py = side * (sy * 0.5 + 0.04) + vt.co.y * 0.14
+                            vt.co.x = x + px * ca - py * sa
+                            vt.co.y = y + px * sa + py * ca
+                            vt.co.z = story_z + vt.co.z * 1.48
+                        # Reflective window glass pane
+                        ret_gl = bmesh.ops.create_cube(bm_win, size=1.0)
+                        for vt in ret_gl["verts"]:
+                            px = wx_f * sx + vt.co.x * 1.18
+                            py = side * (sy * 0.5 + 0.08) + vt.co.y * 0.10
+                            vt.co.x = x + px * ca - py * sa
+                            vt.co.y = y + px * sa + py * ca
+                            vt.co.z = story_z + vt.co.z * 1.22
+            # End-wall windows (so View 2 foreground home shows crisp side facade detail!)
+            for side_x in (-1, 1):
+                for wy_f in (-0.24, 0.24):
+                    ret_gl = bmesh.ops.create_cube(bm_win, size=1.0)
+                    for vt in ret_gl["verts"]:
+                        px = side_x * (sx * 0.5 + 0.07) + vt.co.x * 0.10
+                        py = wy_f * sy + vt.co.y * 1.18
+                        vt.co.x = x + px * ca - py * sa
+                        vt.co.y = y + px * sa + py * ca
+                        vt.co.z = z + sh - 1.55 + vt.co.z * 1.22
+                    ret_fr = bmesh.ops.create_cube(bm_trim, size=1.0)
+                    for vt in ret_fr["verts"]:
+                        px = side_x * (sx * 0.5 + 0.03) + vt.co.x * 0.14
+                        py = wy_f * sy + vt.co.y * 1.45
+                        vt.co.x = x + px * ca - py * sa
+                        vt.co.y = y + px * sa + py * ca
+                        vt.co.z = z + sh - 1.55 + vt.co.z * 1.48
         count += 1
 
     for idx, (bmm, mat) in enumerate(zip(bm_walls, MAT_HOME_WALLS)):
         m = bpy.data.meshes.new(f"OSM_Homes_Wall_{idx}_Mesh")
-        bmm.to_mesh(m)
-        bmm.free()
+        bmm.to_mesh(m); bmm.free()
         o = bpy.data.objects.new(f"OSM_Homes_Wall_{idx}", m)
         o.data.materials.append(mat)
         link_obj(o, COL_HOMES)
 
-    for name, bmm, mat in [("OSM_Homes_Roofs", bm_roof, MAT_HOME_ROOF), ("OSM_Homes_Windows", bm_win, MAT_HOME_WIN)]:
+    for idx, (bmm, mat) in enumerate(zip(bm_roofs, MAT_HOME_ROOFS)):
+        m = bpy.data.meshes.new(f"OSM_Homes_Roof_{idx}_Mesh")
+        bmm.to_mesh(m); bmm.free()
+        o = bpy.data.objects.new(f"OSM_Homes_Roof_{idx}", m)
+        o.data.materials.append(mat)
+        link_obj(o, COL_HOMES)
+
+    for name, bmm, mat in [
+        ("OSM_Homes_Trim",       bm_trim,  MAT_HOME_TRIM),
+        ("OSM_Homes_Foundation", bm_found, MAT_HOME_FOUND),
+        ("OSM_Homes_Windows",    bm_win,   MAT_HOME_WIN),
+        ("OSM_Homes_Chimneys",   bm_chim,  MAT_HOME_CHIM),
+    ]:
         m = bpy.data.meshes.new(name + "_Mesh")
-        bmm.to_mesh(m)
-        bmm.free()
+        bmm.to_mesh(m); bmm.free()
         o = bpy.data.objects.new(name, m)
         o.data.materials.append(mat)
         link_obj(o, COL_HOMES)
 
-    print(f"Built {count} detailed OSM residential homes")
+    print(f"[Homes] Built {count} detailed OSM residential homes")
 
 build_nearby_homes()
 
 # ------------------------------------------------------------------------------
-# 8. Illustrative Noise-Dissipation & Setback Overlays (View 3 Top-Down Only)
+# 9. Illustrative Distance-Ring & Setback Overlays (View 3 Top-Down Only)
+#    Elevated cleanly above 3D tree canopy & shadow-disabled so View 3 stays crisp
 # ------------------------------------------------------------------------------
-def build_terrain_ring(name, center_u, center_v, radius_ft, width_m, mat, segs=180):
+def build_terrain_ring(name, center_u, center_v, radius_ft, width_m, mat, segs=220):
     cx, cy = uv_to_xy(center_u, center_v)
     r_m = radius_ft * FT_TO_M
     bm = bmesh.new()
     inner_v, outer_v = [], []
     for k in range(segs):
-        ang = 2.0 * math.pi * k / segs
+        ang = math.tau * k / segs
         ca, sa = math.cos(ang), math.sin(ang)
         xi, yi = cx + (r_m - width_m * 0.5) * ca, cy + (r_m - width_m * 0.5) * sa
         xo, yo = cx + (r_m + width_m * 0.5) * ca, cy + (r_m + width_m * 0.5) * sa
-        inner_v.append(bm.verts.new((xi, yi, get_elev_xy(xi, yi) + 2.8)))
-        outer_v.append(bm.verts.new((xo, yo, get_elev_xy(xo, yo) + 2.8)))
+        inner_v.append(bm.verts.new((xi, yi, get_elev_xy(xi, yi) + 22.0)))
+        outer_v.append(bm.verts.new((xo, yo, get_elev_xy(xo, yo) + 22.0)))
     for k in range(segs):
         kn = (k + 1) % segs
         bm.faces.new((inner_v[k], outer_v[k], outer_v[kn], inner_v[kn]))
@@ -996,21 +2547,22 @@ def build_terrain_ring(name, center_u, center_v, radius_ft, width_m, mat, segs=1
     bm.free()
     obj = bpy.data.objects.new(name, mesh)
     obj.data.materials.append(mat)
+    obj.visible_shadow = False
     link_obj(obj, COL_RINGS)
 
 RING_CENTER_U, RING_CENTER_V = 0.455, 0.455
-build_terrain_ring("Ring_100ft_Setback",    RING_CENTER_U, RING_CENTER_V,  100.0, 5.0, MAT_RING_100)
-build_terrain_ring("Ring_250ft_Zone",       RING_CENTER_U, RING_CENTER_V,  250.0, 6.0, MAT_RING_250)
-build_terrain_ring("Ring_500ft_Zone",       RING_CENTER_U, RING_CENTER_V,  500.0, 7.5, MAT_RING_500)
-build_terrain_ring("Ring_1000ft_NoiseMax",  RING_CENTER_U, RING_CENTER_V, 1000.0, 9.5, MAT_RING_1000)
-build_terrain_ring("Ring_1500ft_LanganBuf", RING_CENTER_U, RING_CENTER_V, 1500.0, 8.5, MAT_RING_1500)
+build_terrain_ring("Ring_100ft_Setback",    RING_CENTER_U, RING_CENTER_V,  100.0, 5.2, MAT_RING_100)
+build_terrain_ring("Ring_250ft_Zone",       RING_CENTER_U, RING_CENTER_V,  250.0, 6.2, MAT_RING_250)
+build_terrain_ring("Ring_500ft_Zone",       RING_CENTER_U, RING_CENTER_V,  500.0, 7.6, MAT_RING_500)
+build_terrain_ring("Ring_1000ft_NoiseMax",  RING_CENTER_U, RING_CENTER_V, 1000.0, 9.6, MAT_RING_1000)
+build_terrain_ring("Ring_1500ft_LanganBuf", RING_CENTER_U, RING_CENTER_V, 1500.0, 8.6, MAT_RING_1500)
 
 build_ribbon("Western_100ft_Property_Setback", [
     (0.355, 0.270), (0.335, 0.360), (0.305, 0.445), (0.255, 0.535), (0.265, 0.625), (0.330, 0.720)
-], 6.5, 2.5, MAT_RING_100, COL_RINGS)
+], 6.8, 22.0, MAT_RING_100, COL_RINGS, cast_shadow=False)
 
 # ------------------------------------------------------------------------------
-# 9. Cameras & High-Quality 2K QHD Rendering
+# 10. Cameras (Exact Community Package Framing)
 # ------------------------------------------------------------------------------
 def make_camera(name, loc_xyz, target_xyz, lens_mm=34.0, ortho=False, ortho_scale=3100.0):
     cam_data = bpy.data.cameras.new(name)
@@ -1030,31 +2582,31 @@ def make_camera(name, loc_xyz, target_xyz, lens_mm=34.0, ortho=False, ortho_scal
 cx_site, cy_site = uv_to_xy(0.56, 0.44)
 cz_site = get_elev_m(0.56, 0.44)
 
-# Cam 1: Aerial Isometric Overview (cinematic SW drone angle catching reflective river & golden-hour hills)
+# Cam 1: Aerial Isometric Overview
 c1_x, c1_y = uv_to_xy(0.16, 0.86)
 cam1 = make_camera("Cam_01_Aerial_Overview",
                    (c1_x, c1_y, cz_site + 790.0),
                    (cx_site + 55.0, cy_site + 15.0, cz_site),
                    lens_mm=36.0)
 
-# Cam 2: Nearest Home Sightline (wooded western residential ridge looking ESE over 10-ft berm & trees)
+# Cam 2: Nearest Home Sightline (Western Ridge looking ESE over 10-ft berm & trees)
 c2_x, c2_y = uv_to_xy(0.298, 0.376)
 c2_z = get_elev_m(0.298, 0.376)
 t2_x, t2_y = uv_to_xy(0.525, 0.440)
 t2_z = get_elev_m(0.525, 0.440)
 cam2 = make_camera("Cam_02_Nearest_Home_Sightline",
-                   (c2_x, c2_y, c2_z + 10.5),
-                   (t2_x, t2_y, t2_z + 9.0),
+                   (c2_x, c2_y, c2_z + 12.2),
+                   (t2_x, t2_y, t2_z + 8.5),
                    lens_mm=32.0)
 
-# Cam 3: Georeferenced Top-Down Orthographic Map View (crisp, zero haze)
+# Cam 3: Georeferenced Top-Down Orthographic Map View
 c3_x, c3_y = uv_to_xy(0.51, 0.47)
 cam3 = make_camera("Cam_03_Noise_Contours_TopDown",
                    (c3_x, c3_y, cz_site + 2600.0),
                    (c3_x, c3_y, cz_site),
                    ortho=True, ortho_scale=3100.0)
 
-# Cam 4: Power & Berm Architectural Close-Up (Bloom 50% vs Gas Turbines 50% & 10-ft berm)
+# Cam 4: Power & Berm Architectural Close-Up
 c4_x, c4_y = uv_to_xy(0.31, 0.64)
 c4_z = get_elev_m(0.31, 0.64)
 t4_x, t4_y = uv_to_xy(0.55, 0.39)
@@ -1064,28 +2616,125 @@ cam4 = make_camera("Cam_04_Power_and_Berm_Closeup",
                    (t4_x, t4_y, t4_z + 8.0),
                    lens_mm=38.0)
 
+scene.camera = cam1
 blend_path = os.path.join(BASE_DIR, "elizabeth_twp_datacenter.blend")
 bpy.ops.wm.save_as_mainfile(filepath=blend_path)
-print("Saved HQ Blend file:", blend_path)
+print("[Blend] Saved upgraded 4K Metal/GN scene:", blend_path)
 
-renders = [
-    ("raw_01_aerial_overview_hq.png",        cam1, False, 0.22),
-    ("raw_02_nearest_home_sightline_hq.png", cam2, False, 0.16),
-    ("raw_03_noise_contours_topdown_hq.png", cam3, True,  0.00),
-    ("raw_04_power_and_berm_closeup_hq.png", cam4, False, 0.18),
+# ------------------------------------------------------------------------------
+# 11. Export Clean .glb & .fbx for Twinmotion Drone Flythrough (exports/)
+# ------------------------------------------------------------------------------
+def export_twinmotion_assets():
+    """Exports clean GLB (with GPU-instanced GN trees) & Twinmotion-ready FBX (site + berm)."""
+    prev_rings_vp = COL_RINGS.hide_viewport
+    prev_rings_rd = COL_RINGS.hide_render
+    COL_RINGS.hide_viewport = True
+    COL_RINGS.hide_render   = True
+    COL_TREE_PROTOS.hide_viewport = True
+    COL_TREE_PROTOS.hide_render   = True
+
+    # 1. Clean .glb (includes packed 4K satellite image, PBR materials, cameras & GPU-instanced GN trees!)
+    glb_path = os.path.join(EXPORT_DIR, "elizabeth_twp_datacenter.glb")
+    print(f"[Export] Writing Twinmotion GLB: {glb_path}")
+    bpy.ops.export_scene.gltf(
+        filepath=glb_path,
+        export_format='GLB',
+        use_visible=True,
+        export_apply=False,
+        export_gn_mesh=True,
+        export_gpu_instances=True,
+        export_materials='EXPORT',
+        export_image_format='AUTO',
+        export_cameras=True,
+        export_lights=False,
+        export_yup=True,
+    )
+    print(f"[Export] GLB saved ({os.path.getsize(glb_path) / (1024*1024):.1f} MB)")
+
+    # 2. Clean .fbx for Twinmotion (site terrain, river, roads, buildings, power yards, berm, 534 OSM homes & cameras;
+    #    hide GN scatter forest emitter during FBX export so Twinmotion can cleanly paint native SpeedTree forest
+    #    without a massive unrealized/exploded mesh, while keeping the 10-ft berm earthwork intact!)
+    prev_forest_vp = FOREST_OBJ.hide_viewport
+    FOREST_OBJ.hide_viewport = True
+    # Temporarily disable GN modifier on berm for clean earthwork mesh in FBX (GLB already carries all instanced trees)
+    berm_mod = BERM_OBJ.modifiers.get("GN_Berm_Tree_Screen")
+    prev_berm_mod = berm_mod.show_viewport if berm_mod else True
+    if berm_mod:
+        berm_mod.show_viewport = False
+
+    fbx_path = os.path.join(EXPORT_DIR, "elizabeth_twp_datacenter.fbx")
+    print(f"[Export] Writing Twinmotion FBX: {fbx_path}")
+
+    # Blender's FBX exporter only embeds image textures wired directly to Principled BSDF Base Color;
+    # temporarily bypass the procedural turf/grass blend nodes on the terrain material during FBX export.
+    sat_mat = bpy.data.materials.get("Mat_ESRI_Satellite_4K")
+    saved_base_from = None
+    if sat_mat and sat_mat.use_nodes:
+        nt_s = sat_mat.node_tree
+        bsdf_s = nt_s.nodes.get("Principled BSDF")
+        tex_s = next((n for n in nt_s.nodes if n.type == 'TEX_IMAGE'), None)
+        if bsdf_s and tex_s and bsdf_s.inputs["Base Color"].links:
+            saved_base_from = bsdf_s.inputs["Base Color"].links[0].from_socket
+            nt_s.links.new(tex_s.outputs["Color"], bsdf_s.inputs["Base Color"])
+
+    try:
+        bpy.ops.export_scene.fbx(
+            filepath=fbx_path,
+            use_visible=True,
+            object_types={'MESH', 'CAMERA'},
+            use_mesh_modifiers=True,
+            mesh_smooth_type='FACE',
+            path_mode='COPY',
+            embed_textures=True,
+            bake_anim=False,
+            apply_scale_options='FBX_SCALE_ALL',
+            axis_forward='-Z',
+            axis_up='Y',
+        )
+    finally:
+        if sat_mat and sat_mat.use_nodes and saved_base_from is not None:
+            nt_s = sat_mat.node_tree
+            bsdf_s = nt_s.nodes.get("Principled BSDF")
+            if bsdf_s:
+                nt_s.links.new(saved_base_from, bsdf_s.inputs["Base Color"])
+    print(f"[Export] FBX saved ({os.path.getsize(fbx_path) / (1024*1024):.1f} MB)")
+
+    # Restore exact visibility & modifiers
+    if berm_mod:
+        berm_mod.show_viewport = prev_berm_mod
+    FOREST_OBJ.hide_viewport = prev_forest_vp
+    COL_RINGS.hide_viewport  = prev_rings_vp
+    COL_RINGS.hide_render    = prev_rings_rd
+
+if not CLI["skip_export"]:
+    export_twinmotion_assets()
+
+# ------------------------------------------------------------------------------
+# 12. Render All 4 Views at 4K UHD (3840x2160)
+# ------------------------------------------------------------------------------
+ALL_RENDERS = [
+    (1, "raw_01_aerial_overview_hq.png",        cam1, False, 0.19),
+    (2, "raw_02_nearest_home_sightline_hq.png", cam2, False, 0.14),
+    (3, "raw_03_noise_contours_topdown_hq.png", cam3, True,  0.00),
+    (4, "raw_04_power_and_berm_closeup_hq.png", cam4, False, 0.16),
 ]
 
-for fname, cam, show_rings, haze_fac in renders:
-    COL_RINGS.hide_render = not show_rings
-    c_mul.inputs[1].default_value = haze_fac
-    scene.camera = cam
-    out_path = os.path.join(RENDER_DIR, fname)
-    scene.render.filepath = out_path
-    print(f"Rendering HQ 2K {fname} (rings={show_rings}, haze={haze_fac})...")
-    bpy.ops.render.render(write_still=True)
-    print(f"Done: {out_path}")
+if not CLI["skip_render"]:
+    for view_id, fname, cam, show_rings, haze_fac in ALL_RENDERS:
+        if view_id not in CLI["views"]:
+            continue
+        COL_RINGS.hide_render = not show_rings
+        c_mul.inputs[1].default_value = haze_fac
+        scene.camera = cam
+        out_path = os.path.join(RENDER_DIR, fname)
+        scene.render.filepath = out_path
+        print(f"[Render] View {view_id} ({CLI['res_x']}x{CLI['res_y']}, {scene.cycles.samples} samples, rings={show_rings}) -> {fname}", flush=True)
+        _t0 = time.perf_counter()
+        bpy.ops.render.render(write_still=True)
+        _dt = time.perf_counter() - _t0
+        print(f"[Render] Finished View {view_id} in {_dt:.1f}s: {out_path}", flush=True)
 
 COL_RINGS.hide_render = False
-c_mul.inputs[1].default_value = 0.20
+c_mul.inputs[1].default_value = 0.18
 bpy.ops.wm.save_as_mainfile(filepath=blend_path)
-print("ALL HQ 2K RENDERS COMPLETE")
+print("ALL 4K BUILDS, EXPORTS & RENDERS COMPLETE")
