@@ -1,0 +1,14 @@
+# Blender backup files
+*.blend1
+*.blend2
+*.blend@
+
+# Python
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
+
+# Local render intermediates
+renders/raw_*.png
