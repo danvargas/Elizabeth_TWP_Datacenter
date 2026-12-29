@@ -23,7 +23,7 @@ GIS_DIR     = os.path.join(BASE_DIR, "gis")
 RENDER_DIR  = os.path.join(BASE_DIR, "renders")
 FRAMES_DIR  = os.path.join(RENDER_DIR, "flythrough_frames")
 BLEND_PATH  = os.path.join(BASE_DIR, "elizabeth_twp_datacenter.blend")
-OUTPUT_MP4  = os.path.join(RENDER_DIR, "elizabeth_twp_drone_flythrough_1080p.mp4")
+OUTPUT_MP4  = os.path.join(RENDER_DIR, "elizabeth_twp_drone_flythrough.mp4")
 
 os.makedirs(RENDER_DIR, exist_ok=True)
 os.makedirs(FRAMES_DIR, exist_ok=True)
@@ -194,26 +194,25 @@ def build_drone_camera(scene, total_frames):
     cam_obj = bpy.data.objects.new("Cam_05_Drone_Flythrough", cam_data)
     cam_col.objects.link(cam_obj)
 
-    # Smooth 7-waypoint orbital peninsula sweep:
-    # 1. High SW River Approach -> 2. Western Ridge / Berm / Homes -> 3. Bloom North & South Pass
-    # 4. NW Horseshoe Rim -> 5. NE Enclosed Engines & Data Centers -> 6. Eastern River Bend -> 7. SE Grand Reveal
+    # Seven-waypoint sweep. The opening matches the earlier western approach.
+    # Later points stay north of the engine yard and east of DC-08 and DC-12.
     cam_uv_alt = [
-        (0.18, 0.84, 520.0),   # 0:00 Establishing SW aerial over Youghiogheny River
-        (0.24, 0.66, 210.0),   # 0:04 Descending toward western residential ridge & berm
-        (0.28, 0.44, 125.0),   # 0:08 Low cinematic pass over Mount Vernon ridge, 10-ft berm & Bloom North
-        (0.36, 0.25, 165.0),   # 0:12 Sweeping around NW river bend toward Central Power Gen & DC rows
-        (0.56, 0.16, 215.0),   # 0:16 Gliding along northern horseshoe over NE Enclosed Engines (109 ac)
-        (0.80, 0.34, 240.0),   # 0:20 Sweeping down eastern Youghiogheny River bend past 14 Data Centers
-        (0.70, 0.76, 460.0),   # 0:25 Grand pull-back reveal of full peninsula & preserved landfill
+        (0.18, 0.84, 520.0),   # Establishing SW aerial over Youghiogheny River
+        (0.24, 0.66, 210.0),   # Descending toward western residential ridge and berm
+        (0.28, 0.44, 125.0),   # Low pass over Mount Vernon ridge, 10-ft berm, and Bloom North
+        (0.36, 0.25, 175.0),   # NW river bend toward central power and data-center rows
+        (0.80, 0.08, 340.0),   # North of the northeast engine yard, looking back at the halls
+        (0.93, 0.50, 400.0),   # East river bend, clear of the data-center pads
+        (0.74, 0.84, 520.0),   # Pull-back reveal of the peninsula and preserved landfill
     ]
     tgt_uv_alt = [
         (0.54, 0.46,  10.0),   # Center of peninsula
-        (0.45, 0.50,  10.0),   # Berm + Bloom South / North
-        (0.48, 0.43,  12.0),   # Bloom North + Central Power Gen stacks
-        (0.54, 0.40,  14.0),   # Central Power Gen + upper Data Centers
-        (0.60, 0.39,  12.0),   # NE Enclosed Engines + central Data Center array
-        (0.61, 0.50,  10.0),   # 14 Data Centers + Deed-Restricted Landfill
-        (0.54, 0.45,  10.0),   # Full horseshoe peninsula grand overview
+        (0.45, 0.50,  10.0),   # Berm and Bloom yards
+        (0.48, 0.43,  12.0),   # Bloom North and central power
+        (0.54, 0.40,  14.0),   # Central power and upper data centers
+        (0.64, 0.34,  12.0),   # Northeast engine halls
+        (0.62, 0.48,  10.0),   # Data centers and landfill
+        (0.54, 0.45,  10.0),   # Full peninsula overview
     ]
 
     cam_pts = [Vector((*uv_to_xy(u, v), get_elev_uv(u, v) + dz)) for u, v, dz in cam_uv_alt]
@@ -315,7 +314,8 @@ def main():
     if OPTS["encode_only"]:
         ov_dir = os.path.join(RENDER_DIR, "flythrough_frames_hud")
         src = ov_dir if os.path.isdir(ov_dir) and len(os.listdir(ov_dir)) >= total_frames else FRAMES_DIR
-        encode_mp4_via_blender_vse(FRAMES_DIR, OUTPUT_MP4, OPTS["fps"], OPTS["res_x"], OPTS["res_y"], total_frames, overlay_dir=src)
+        out_mp4 = os.path.join(RENDER_DIR, f"elizabeth_twp_drone_flythrough_{OPTS['res_y']}p.mp4")
+        encode_mp4_via_blender_vse(FRAMES_DIR, out_mp4, OPTS["fps"], OPTS["res_x"], OPTS["res_y"], total_frames, overlay_dir=src)
         return
 
     if OPTS["keyframes_only"]:
