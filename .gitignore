@@ -12,3 +12,8 @@ __pycache__/
 
 # Local render intermediates
 renders/raw_*.png
+
+# Flythrough frames (only the finished MP4 is shared)
+renders/flythrough_frames/
+renders/flythrough_frames_hud/
+renders/flythrough_preview_*.png

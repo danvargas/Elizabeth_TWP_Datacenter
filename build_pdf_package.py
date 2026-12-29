@@ -107,9 +107,9 @@ def make_cover_page(hero_path):
     specs = [
         ("Site & Topography:", "549-acre peninsula inside the Youghiogheny River horseshoe bend, modeled at true 1:1 vertical scale from real USGS 3DEP float32 DEM elevation and 4K ESRI World Imagery."),
         ("14 Two-Story Data Centers:", "154,655 sq ft baseplate (309,310 sq ft total) and 232 MW per building — 3,248 MW (~3.25 GW) total campus load per Langan Dec 21/22, 2026 concept plan."),
-        ("Bloom Energy Fuel Cells (~52%):", "+/-1,005 MW (+/-25.6 ac north yard) + +/-680 MW (+/-17 ac south yard) = ~1,685 MW double-stack modular fuel cell arrays."),
-        ("Power Generation (~50%):", "Enclosed Engines (+/-109 ac northeast plateau) + Central Power Generation Building (+/-10 ac central pad)."),
-        ("Berms, Buffers & Neighborhood:", "Proposed 10-ft high, +/-100-ft wide landscaped berm + multi-species tree screen along western edge, 1,500-ft residential buffer, 534 real OpenStreetMap western/southern ridge homes, and preserved deed-restricted former landfill."),
+        ("Bloom Energy Fuel Cells (~52%):", "+/-1,005 MW (+/-25.6 ac north yard) + +/-680 MW (+/-17 ac south yard) = ~1,685 MW. Langan labels these yards double-stack fuel cells. Modeled as open-air double stacks of long Bloom Energy Server 6.5 cabinets, about 18.5 ft."),
+        ("Natural Gas Engines (~50%):", "Enclosed engines, not turbines. Variation 1 labels a northeast yard (+/-109 ac) and a central power generation building (+/-10 ac). The model follows that sheet. Northeast halls stay on the upper bench because the traced yard drops toward the river and no grading plan has been issued. Zach's Dec 28 share did not add a proposed equipment plan."),
+        ("Berms, Buffers & Neighborhood:", "Proposed 10-ft high, +/-100-ft wide landscaped berm + multi-species tree screen along western edge, 1,500-ft residential buffer, nearby OpenStreetMap homes including Oak Drive and the north bank, and preserved deed-restricted former landfill."),
     ]
     cy = ly + 140
     for head, desc in specs:
@@ -128,9 +128,9 @@ def make_cover_page(hero_path):
     d.line([(rx + 54, ry + 105), (rx + rw - 54, ry + 105)], fill=BORDER, width=2)
 
     placeholders = [
-        ("1. Data Center Heights:", "45 ft two-story shell + ~10 ft rooftop chiller bays (placeholder)."),
-        ("2. Bloom Energy Units:", "14 ft double-stack height and uniform row spacing (placeholder)."),
-        ("3. Power Gen & Stacks:", "65 ft acoustic turbine/engine halls and 110 ft exhaust stacks (placeholder)."),
+        ("1. Data Center Heights:", "65 ft building height, confirmed by the developer on Dec 28, 2026. Rooftop chillers are modeled above the roof as equipment placeholders."),
+        ("2. Bloom Energy Units:", "Modeled as the Langan double stack of Bloom Energy Server 6.5 cabinets. The 2024 sheet lists 9'3\" for one stacked-ready server; two servers are shown, about 18.5 ft. The February 2026 sheet lists the single-server size only. Tim later proposed 3 high. Spacing is a placeholder."),
+        ("3. Engine Halls & Stacks:", "The central building follows the Langan 10-acre envelope. Northeast halls sit on the upper part of the traced yard and are sized from the Caterpillar G3520K package, with placeholder remote radiators. Hall layout, hall height, stack height, and radiator size are placeholders. Langan has not issued a proposed equipment plan or grading plan."),
         ("4. Berm Trees & Grading:", "10-ft berm height/width per Langan; 25–34 ft screening trees and smooth 3:1 pad cut/fill slopes are conceptual pending civil grading CAD."),
         ("5. Nearby Homes:", "Real OpenStreetMap centroids with placeholder ~25 ft pitched-roof suburban massing."),
         ("6. Acoustic Distance Rings (View 3):", "100 / 250 / 500 / 1,000 / 1,500 ft rings are ILLUSTRATIVE DISTANCE ZONES ONLY with NO certified dBA values pending a licensed acoustic study."),
@@ -147,12 +147,12 @@ def make_cover_page(hero_path):
     # Bottom Index Strip showing the 4 included 4K plates
     iy = 1585
     d.rounded_rectangle([140, iy, W - 140, iy + 390], radius=22, fill=CARD_ALT, outline=BORDER, width=3)
-    d.text((194, iy + 34), "INCLUDED 4K UHD PLATES (3840 × 2160  |  CYCLES METALRT 128 SAMPLES)", font=f_h2, fill=WHITE)
+    d.text((194, iy + 34), "INCLUDED 4K UHD PLATES (3840 × 2160  |  RENDERED IN BLENDER CYCLES)", font=f_h2, fill=WHITE)
     plates = [
         ("PLATE 1  (Page 2)", "Aerial 3D Overview",            "SW drone vantage across Youghiogheny River horseshoe & full campus", BLUE_ACC),
-        ("PLATE 2  (Page 3)", "Community Sightline View",      "Western ridge homes (Mount Vernon) looking ESE over 10-ft berm",   GREEN_ACC),
-        ("PLATE 3  (Page 4)", "Georeferenced Top-Down Plan",   "1:1 orthographic setbacks, 534 OSM homes & illustrative rings",    PINK_ACC),
-        ("PLATE 4  (Page 5)", "Power Gen & Berm Close-Up",     "Bloom Energy (~52%) vs. Gas Turbines (~50%) & 10-ft berm detail",  ORANGE_ACC),
+        ("PLATE 2  (Page 3)", "Community Sightline View",      "North bank at 101 Railroad Street Rear, looking toward DC-02",   GREEN_ACC),
+        ("PLATE 3  (Page 4)", "Georeferenced Top-Down Plan",   "1:1 orthographic setbacks, nearby homes & illustrative rings",    PINK_ACC),
+        ("PLATE 4  (Page 5)", "Power Gen & Berm Close-Up",     "Bloom fuel cells (~52%), gas engines (~50%) & 10-ft berm detail",  ORANGE_ACC),
     ]
     cw = (W - 280 - 108 - 90) // 4
     for idx, (tag, ptitle, pdesc, acc) in enumerate(plates):
