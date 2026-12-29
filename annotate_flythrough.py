@@ -20,7 +20,7 @@ MUTED       = (205, 216, 228, 255)
 CHAPTERS = [
     (0.00, 0.20, "YOUGHIOGHENY RIVER PENINSULA",          "549-acre former Fiore property  |  Elizabeth Township, PA", (75, 205, 200, 255)),
     (0.20, 0.42, "WESTERN RIDGE & 10-FT LANDSCAPED BERM", "Mount Vernon homes + +/-100-ft wide berm & tree screen",    (120, 215, 125, 255)),
-    (0.42, 0.62, "BLOOM FUEL CELLS & CENTRAL POWER GEN",  "~1,685 MW Bloom, open-air 3 high + natural gas engine halls",    (235, 115, 185, 255)),
+    (0.42, 0.62, "BLOOM FUEL CELLS & CENTRAL POWER GEN",  "~1,685 MW Bloom, open-air double stack + natural gas engine halls",    (235, 115, 185, 255)),
     (0.62, 0.84, "14 TWO-STORY DATA CENTERS (3,248 MW)",  "154,655 sf baseplate ea + NE Enclosed Engines (+/-109 ac)", (120, 195, 255, 255)),
     (0.84, 1.01, "FULL HORSESHOE CAMPUS OVERVIEW",        "Deed-restricted landfill preserved  |  Langan Dec 21/22",   (245, 172, 48, 255)),
 ]
@@ -75,7 +75,7 @@ def build_static_hud(W, H):
     d.rectangle([0, H - bot_h, W, H], fill=GLASS_BAR)
     d.line([(0, H - bot_h), (W, H - bot_h)], fill=BORDER, width=max(1, px(2)))
     fb = "CONCEPTUAL PLACEHOLDERS:"
-    fr = "DC 65 ft (developer confirmed Dec 28), fuel cells 3 high 28 ft, engine halls 60 ft / stacks 90 ft, berm trees 25-34 ft. 10-ft berm & footprints per Langan Dec 21/22 plan."
+    fr = "DC 65 ft. Bloom double stack per Langan, about 18.5 ft. Engine hall and stack heights are placeholders. 10-ft berm and footprints per Langan Dec 21/22 plan."
     d.text((px(28), H - px(29)), fb, font=f_footb, fill=AMBER)
     fb_w = d.textbbox((0, 0), fb, font=f_footb)[2]
     d.text((px(28) + fb_w + px(8), H - px(29)), fr, font=f_foot, fill=MUTED)

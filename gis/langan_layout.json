@@ -3292,7 +3292,7 @@
     "wid_m": 126.0,
     "rot": 124.04,
     "units": 5,
-    "yard_acres": 105.4,
+    "yard_acres": 107.1,
     "yard_uv": [
       [
         0.57451,
@@ -3439,22 +3439,6 @@
         0.19054
       ],
       [
-        0.70977,
-        0.3486
-      ],
-      [
-        0.71347,
-        0.35252
-      ],
-      [
-        0.71511,
-        0.34946
-      ],
-      [
-        0.71161,
-        0.34576
-      ],
-      [
         0.61038,
         0.1877
       ],
@@ -3594,7 +3578,7 @@
     "outer_half_m": 5.15,
     "required_centerline_clearance_m": 5.550000000000001,
     "hits": [],
-    "engine_yard_acres": 105.4,
+    "engine_yard_acres": 107.1,
     "min_centerline_clearance_m": 5.226,
     "connected_road_groups": 1
   },

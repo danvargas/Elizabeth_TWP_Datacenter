@@ -165,16 +165,16 @@ def process_all_views():
             "HENDERSON ROAD DATA CENTER CONCEPT  |  AERIAL 3D OVERVIEW",
             "Elizabeth Township, Allegheny County, PA (40.286 N, 79.794 W)  |  USGS 3DEP Elevation + 4K Satellite + Langan Dec 21/22 Plan",
             "CONCEPTUAL PLACEHOLDERS:",
-            "Data center height 65 ft (developer confirmed Dec 28). Fuel cells 3 high (28 ft), engine halls 3 levels (60 ft) & stacks (90 ft), berm trees (25-34 ft). Footprints & 10-ft berm per Langan Dec 21/22 plan."
+            "Data center height 65 ft. Bloom yards follow the Langan double-stack labels, about 18.5 ft. Engine halls are enclosed G3520K buildings; hall and stack heights are placeholders. Berm trees 25-34 ft."
         )
         ov1 = Image.new("RGBA", im1.size, (0, 0, 0, 0))
         d1 = ImageDraw.Draw(ov1)
-        draw_callout(d1, st1, (70, 175),    (310, 725),  "Youghiogheny River", "Horseshoe peninsula (~725 ft elev.)", accent=(75, 205, 200, 255))
-        draw_callout(d1, st1, (1320, 145),  (1174, 546), "Natural Gas Engines in 3-Level Halls (~50%)", "Langan NE +/-109 ac + Central 10 ac (placeholder heights)", accent=(245, 125, 75, 255))
-        draw_callout(d1, st1, (1760, 315),  (1898, 565), "14 Two-Story Data Centers (3,248 MW)", "154,655 sf baseplate, 232 MW ea, 65 ft building height", accent=(120, 195, 255, 255))
-        draw_callout(d1, st1, (64, 920),    (851, 848),  "Bloom Energy Fuel Cells (~1,685 MW / ~52%)", "North 25.6 ac + South 17 ac open-air, stacked 3 high (~28 ft)", accent=(235, 115, 185, 255))
-        draw_callout(d1, st1, (70, 1120),   (789, 1017), "Proposed 10-ft High, +/-100-ft Wide Berm", "Langan western buffer + multi-species tree screen", accent=(120, 215, 125, 255))
-        draw_callout(d1, st1, (1910, 1110), (1650, 589), "Deed Restricted / Former Landfill", "Preserved outside data center footprint", accent=(235, 195, 115, 255))
+        draw_callout(d1, st1, (70, 175),    (589, 663),  "Youghiogheny River", "Horseshoe peninsula (~725 ft elev.)", accent=(75, 205, 200, 255))
+        draw_callout(d1, st1, (1320, 145),  (1215, 518), "Enclosed Natural Gas Engines (~50%)", "Langan NE +/-109 ac + central 10 ac building; not turbines", accent=(245, 125, 75, 255))
+        draw_callout(d1, st1, (1760, 315),  (1816, 555), "14 Two-Story Data Centers (3,248 MW)", "154,655 sf baseplate, 232 MW ea, 65 ft building height", accent=(120, 195, 255, 255))
+        draw_callout(d1, st1, (64, 920),    (1007, 755), "Bloom Energy Fuel Cells (~1,685 MW / ~52%)", "Langan double stack, open-air, north 25.6 ac + south 17 ac", accent=(235, 115, 185, 255))
+        draw_callout(d1, st1, (70, 1120),   (901, 902),  "Proposed 10-ft High, +/-100-ft Wide Berm", "Langan western buffer + multi-species tree screen", accent=(120, 215, 125, 255))
+        draw_callout(d1, st1, (1910, 1110), (1553, 558), "Deed Restricted / Former Landfill", "Preserved outside data center footprint", accent=(235, 195, 115, 255))
         draw_north_arrow(d1, st1, 2475, 185, angle_deg=38, label="N")
         im1 = Image.alpha_composite(im1, ov1)
         out1 = os.path.join(RENDER_DIR, "01_aerial_overview_hq.png")
@@ -191,17 +191,17 @@ def process_all_views():
         im2 = draw_header_footer(
             im2, st2,
             "COMMUNITY SIGHTLINE VIEW  |  FROM THE CLOSEST HOME TO A DATA CENTER",
-            "701 Railroad Street, north bank of the Youghiogheny, looking south toward DC-02. Measured 1,574 ft from the house to the building wall.",
+            "North bank of the Youghiogheny, with 101 Railroad Street Rear in the foreground, looking south toward DC-02. Measured 1,566 ft from that house to the building wall.",
             "HEIGHTS & DISTANCES:",
-            "Data center height 65 ft, confirmed by the developer Dec 28. Fuel cells 3 high 28 ft, engine halls 60 ft / stacks 90 ft, screening trees 25-34 ft. True 1:1 USGS vertical scale."
+            "Data center height 65 ft. Fuel cells follow the Langan double-stack label, about 18.5 ft. Engine hall and stack heights are placeholders. True 1:1 USGS vertical scale."
         )
         ov2 = Image.new("RGBA", im2.size, (0, 0, 0, 0))
         d2 = ImageDraw.Draw(ov2)
-        draw_callout(d2, st2, (860, 300),   (1280, 760), "Youghiogheny River", "Closest home is across the river from DC-02", accent=(75, 205, 200, 255))
-        draw_callout(d2, st2, (1560, 420),  (1620, 690), "DC-02 Building Wall", "1,574 ft from 701 Railroad Street", accent=(120, 195, 255, 255))
-        draw_callout(d2, st2, (64, 420),    (510, 715), "Two-Story Data Center Rooflines", "65 ft building height, confirmed by the developer", accent=(120, 195, 255, 255))
-        draw_callout(d2, st2, (1420, 1130), (1550, 840), "North-Bank Homes", "Railroad Street, South Versailles Township", accent=(245, 172, 48, 255))
-        draw_callout(d2, st2, (72, 765),    (220, 1110), "701 Railroad Street", "Closest home to a data center building", accent=(245, 172, 48, 255))
+        draw_callout(d2, st2, (64, 300),    (798, 455),  "Two-Story Data Center Rooflines", "65 ft building height, confirmed by the developer", accent=(120, 195, 255, 255))
+        draw_callout(d2, st2, (1560, 250),  (1280, 495), "DC-02 Building Wall", "1,566 ft from 101 Railroad Street Rear", accent=(120, 195, 255, 255))
+        draw_callout(d2, st2, (64, 700),    (1000, 862), "Youghiogheny River", "101 Railroad Street Rear is across the river from DC-02", accent=(75, 205, 200, 255))
+        draw_callout(d2, st2, (64, 1120),   (618, 1000), "North-Bank Homes", "Railroad Street Rear, South Versailles Township", accent=(245, 172, 48, 255))
+        draw_callout(d2, st2, (1680, 1120), (1480, 980), "101 Railroad Street Rear", "Closest measured home to a data center building", accent=(245, 172, 48, 255))
         im2 = Image.alpha_composite(im2, ov2)
         out2 = os.path.join(RENDER_DIR, "02_nearest_home_sightline_hq.png")
         im2.convert("RGB").save(out2, optimize=True)
@@ -234,10 +234,10 @@ def process_all_views():
             ((235, 105, 55, 255),  "Natural Gas Engine Halls (~50%)"),
             ((115, 210, 120, 255), "Langan 10-ft H / 100-ft W Berm + Trees"),
         ])
-        draw_callout(d3, st3, (70, 1165),   (292, 831),  "Closest Home to the Parcel Line", "Mapped Henderson Road residence, about 88 ft outside the county parcel", accent=(245, 172, 48, 255))
-        draw_callout(d3, st3, (70, 250),    (980, 420),  "701 Railroad Street", "Closest home to a data center: 1,574 ft to the DC-02 wall", accent=(245, 172, 48, 255))
-        draw_callout(d3, st3, (1900, 136),  (1742, 343), "NE Enclosed Engines (+/-109 ac)", "Natural gas engines in 3-level halls", accent=(245, 125, 75, 255))
-        draw_callout(d3, st3, (1940, 1080), (1939, 830), "14 Data Center Buildings", "3,248 MW total (Langan Dec 21/22)", accent=(120, 195, 255, 255))
+        draw_callout(d3, st3, (70, 1080),   (526, 1186), "Closest Home to the Parcel Line", "385 Henderson Road, about 89 ft from the house to the county parcel", accent=(245, 172, 48, 255))
+        draw_callout(d3, st3, (70, 210),    (921, 130),  "101 Railroad Street Rear", "Closest measured home to a data center: 1,566 ft to the DC-02 wall", accent=(245, 172, 48, 255))
+        draw_callout(d3, st3, (1900, 136),  (1778, 394), "NE Enclosed Engines (+/-109 ac)", "G3520K engines in buildings; layout is not on the sketch", accent=(245, 125, 75, 255))
+        draw_callout(d3, st3, (1940, 1080), (1940, 1002),"14 Data Center Buildings", "3,248 MW total (Langan Dec 21/22)", accent=(120, 195, 255, 255))
 
         # Exact orthographic scale bar for ortho_scale=3100m across full width W3
         sb_x, sb_y = st3.pt((2215, 1295))
@@ -268,16 +268,16 @@ def process_all_views():
             "POWER GENERATION & BERM CLOSE-UP  |  BLOOM FUEL CELLS & NATURAL GAS ENGINES",
             "Oblique 3D Architectural Detail  |  3-4 GW Concept Split: ~1,685 MW Open-Air Bloom Fuel Cells + Enclosed Natural Gas Engines",
             "CONCEPTUAL PLACEHOLDERS:",
-            "Fuel cells 3 high (28 ft) & spacing, engine halls 3 levels (60 ft) & stacks (90 ft), DC height 65 ft, trees (25-34 ft). Site layout & 10-ft berm per Langan Dec 21/22."
+            "Bloom double stack per Langan, about 18.5 ft. Engine halls use Cat G3520K package size; hall and stack heights are placeholders. DC height 65 ft. Berm per Langan."
         )
         ov4 = Image.new("RGBA", im4.size, (0, 0, 0, 0))
         d4 = ImageDraw.Draw(ov4)
-        draw_callout(d4, st4, (64, 175),    (808, 942),  "Bloom Energy North Yard (+/-1,005 MW)", "+/-25.6 ac open-air fuel cells, stacked 3 high (~28 ft)", accent=(235, 115, 185, 255))
-        draw_callout(d4, st4, (64, 1140),   (588, 1262), "Langan 10-ft High / 100-ft Wide Berm", "Western residential earthwork + organic tree screen", accent=(120, 215, 125, 255))
-        draw_callout(d4, st4, (790, 155),   (1368, 529), "NE Natural Gas Engine Halls (+/-109 ac)", "3 levels of engines (placeholder: 60 ft halls, 90 ft stacks)", accent=(245, 125, 75, 255))
-        draw_callout(d4, st4, (1765, 295),  (1616, 839), "Central Power Gen Building (+/-10 ac)", "Natural gas engines in 3-level halls", accent=(245, 125, 75, 255))
-        draw_callout(d4, st4, (1845, 550),  (2207, 827), "Two-Story Data Center Buildings", "154,655 sf baseplate, 65 ft building height", accent=(120, 195, 255, 255))
-        draw_callout(d4, st4, (1130, 1290), (1761, 1170),"Bloom South Yard (+/-680 MW)", "+/-17 ac open-air fuel cells, stacked 3 high", accent=(235, 115, 185, 255))
+        draw_callout(d4, st4, (64, 175),    (866, 907),  "Bloom Energy North Yard (+/-1,005 MW)", "+/-25.6 ac open-air double stack, about 18.5 ft", accent=(235, 115, 185, 255))
+        draw_callout(d4, st4, (64, 1140),   (584, 1222), "Langan 10-ft High / 100-ft Wide Berm", "Western residential earthwork + organic tree screen", accent=(120, 215, 125, 255))
+        draw_callout(d4, st4, (790, 155),   (1211, 614), "NE Enclosed Engines (+/-109 ac)", "G3520K packages in 3-level halls; hall layout is a placeholder", accent=(245, 125, 75, 255))
+        draw_callout(d4, st4, (1680, 250),  (1380, 860), "Central Power Gen Building (+/-10 ac)", "Building envelope follows the Langan pad; height is a placeholder", accent=(245, 125, 75, 255))
+        draw_callout(d4, st4, (1845, 500),  (2180, 676), "Two-Story Data Center Buildings", "154,655 sf baseplate, 65 ft building height", accent=(120, 195, 255, 255))
+        draw_callout(d4, st4, (1130, 1290), (1600, 1034),"Bloom South Yard (+/-680 MW)", "+/-17 ac open-air double stack, about 18.5 ft", accent=(235, 115, 185, 255))
         im4 = Image.alpha_composite(im4, ov4)
         out4 = os.path.join(RENDER_DIR, "04_power_and_berm_closeup_hq.png")
         im4.convert("RGB").save(out4, optimize=True)
