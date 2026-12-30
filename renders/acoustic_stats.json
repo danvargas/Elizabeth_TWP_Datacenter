@@ -1,0 +1,15 @@
+{
+ "loudest_home_dba": 60.5,
+ "median_home_dba": 54.0,
+ "westward_table_ft": {
+  "100": 70.9,
+  "250": 69.3,
+  "500": 67.3,
+  "750": 65.6,
+  "1000": 64.1,
+  "1500": 61.7
+ },
+ "loudest_western_home_dba": 60.5,
+ "homes_scope": "data center side of the Youghiogheny River only (Dec 30, 2026)",
+ "same_side_homes": 839
+}

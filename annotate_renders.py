@@ -165,15 +165,15 @@ def process_all_views():
             "HENDERSON ROAD DATA CENTER CONCEPT  |  AERIAL 3D OVERVIEW",
             "Elizabeth Township, Allegheny County, PA (40.286 N, 79.794 W)  |  USGS 3DEP Elevation + 4K Satellite + Langan Dec 21/22 Plan",
             "CONCEPTUAL PLACEHOLDERS:",
-            "Data center height 65 ft. Bloom yards follow the Langan double-stack labels, about 18.5 ft. Engine halls are enclosed G3520K buildings; hall and stack heights are placeholders. Berm trees 25-34 ft."
+            "Data center height 65 ft. Bloom yards triple-stacked per developer direction (Dec 28), about 27.8 ft. Engine halls are enclosed G3520K buildings; hall and stack heights are placeholders. Berm trees 25-34 ft."
         )
         ov1 = Image.new("RGBA", im1.size, (0, 0, 0, 0))
         d1 = ImageDraw.Draw(ov1)
         draw_callout(d1, st1, (70, 175),    (589, 663),  "Youghiogheny River", "Horseshoe peninsula (~725 ft elev.)", accent=(75, 205, 200, 255))
         draw_callout(d1, st1, (1320, 145),  (1215, 518), "Enclosed Natural Gas Engines (~50%)", "Langan NE +/-109 ac + central 10 ac building; not turbines", accent=(245, 125, 75, 255))
         draw_callout(d1, st1, (1760, 315),  (1816, 555), "14 Two-Story Data Centers (3,248 MW)", "154,655 sf baseplate, 232 MW ea, 65 ft building height", accent=(120, 195, 255, 255))
-        draw_callout(d1, st1, (64, 920),    (1007, 755), "Bloom Energy Fuel Cells (~1,685 MW / ~52%)", "Langan double stack, open-air, north 25.6 ac + south 17 ac", accent=(235, 115, 185, 255))
-        draw_callout(d1, st1, (70, 1120),   (901, 902),  "Proposed 10-ft High, +/-100-ft Wide Berm", "Langan western buffer + multi-species tree screen", accent=(120, 215, 125, 255))
+        draw_callout(d1, st1, (64, 920),    (1007, 755), "Bloom Energy Fuel Cells (~1,685 MW / ~52%)", "Triple stack, open-air, north 25.6 ac + south 17 ac", accent=(235, 115, 185, 255))
+        draw_callout(d1, st1, (70, 1120),   (901, 902),  "Proposed 20-ft High, +/-100-ft Wide Berm", "Western buffer + multi-species tree screen; raised from 10 ft at developer request (Dec 30)", accent=(120, 215, 125, 255))
         draw_callout(d1, st1, (1910, 1110), (1553, 558), "Deed Restricted / Former Landfill", "Preserved outside data center footprint", accent=(235, 195, 115, 255))
         draw_north_arrow(d1, st1, 2475, 185, angle_deg=38, label="N")
         im1 = Image.alpha_composite(im1, ov1)
@@ -191,53 +191,109 @@ def process_all_views():
         im2 = draw_header_footer(
             im2, st2,
             "COMMUNITY SIGHTLINE VIEW  |  FROM THE CLOSEST HOME TO A DATA CENTER",
-            "North bank of the Youghiogheny, with 101 Railroad Street Rear in the foreground, looking south toward DC-02. Measured 1,566 ft from that house to the building wall.",
+            "Oak Drive, Buena Vista (Elizabeth Township), looking east toward DC-10. 26 Oak Drive to the DC-10 wall: 1,807 ft.",
             "HEIGHTS & DISTANCES:",
-            "Data center height 65 ft. Fuel cells follow the Langan double-stack label, about 18.5 ft. Engine hall and stack heights are placeholders. True 1:1 USGS vertical scale."
+            "Data center height 65 ft. Fuel cells triple-stacked per developer direction (Dec 28), about 27.8 ft. Engine hall and stack heights are placeholders. True 1:1 USGS vertical scale. Homes in this view are all on the data center side of the Youghiogheny River."
         )
         ov2 = Image.new("RGBA", im2.size, (0, 0, 0, 0))
         d2 = ImageDraw.Draw(ov2)
-        draw_callout(d2, st2, (64, 300),    (798, 455),  "Two-Story Data Center Rooflines", "65 ft building height, confirmed by the developer", accent=(120, 195, 255, 255))
-        draw_callout(d2, st2, (1560, 250),  (1280, 495), "DC-02 Building Wall", "1,566 ft from 101 Railroad Street Rear", accent=(120, 195, 255, 255))
-        draw_callout(d2, st2, (64, 700),    (1000, 862), "Youghiogheny River", "101 Railroad Street Rear is across the river from DC-02", accent=(75, 205, 200, 255))
-        draw_callout(d2, st2, (64, 1120),   (618, 1000), "North-Bank Homes", "Railroad Street Rear, South Versailles Township", accent=(245, 172, 48, 255))
-        draw_callout(d2, st2, (1680, 1120), (1480, 980), "101 Railroad Street Rear", "Closest measured home to a data center building", accent=(245, 172, 48, 255))
+        draw_callout(d2, st2, (64, 300),    (640, 612),  "Two-Story Data Center Rooflines", "65 ft building height, confirmed by the developer", accent=(120, 195, 255, 255))
+        draw_callout(d2, st2, (1560, 250),  (1334, 648), "DC-10 Building Wall", "1,807 ft from 26 Oak Drive", accent=(120, 195, 255, 255))
+        draw_callout(d2, st2, (64, 700),    (950, 1030), "Proposed 20-ft Berm + Tree Screen", "Western buffer between Oak Drive and the campus", accent=(75, 205, 200, 255))
+        draw_callout(d2, st2, (1680, 1120), (1280, 1250), "26 Oak Drive (Camera Position)", "Closest home to a data center on the data center side of the river; view from its yard", accent=(245, 172, 48, 255))
         im2 = Image.alpha_composite(im2, ov2)
         out2 = os.path.join(RENDER_DIR, "02_nearest_home_sightline_hq.png")
         im2.convert("RGB").save(out2, optimize=True)
         print(f"[Annotate] Saved {out2} ({im2.size[0]}x{im2.size[1]})")
-
     # --------------------------------------------------------------------------
     # VIEW 3: 03_noise_contours_topdown_hq.png (4K UHD 3840x2160)
     # --------------------------------------------------------------------------
     p3 = os.path.join(RENDER_DIR, "raw_03_noise_contours_topdown_hq.png")
     if os.path.exists(p3):
-        im3 = Image.open(p3)
-        W3, _ = im3.size
+        import json as _json
+        im3 = Image.open(p3).convert("RGBA")
+        W3, H3 = im3.size
         st3 = AnnotatorStyle(W3)
+
+        # Dec 29, 2026: radiating acoustic field + surveyed parcel boundary.
+        # View 3 ortho frame (build_scene.py cam3): center world (40.76, 86.82) m,
+        # 3100 m across the frame width.
+        _CX, _CY, _FW = 40.76, 173.64, 3100.0  # git cam3 center uv (0.51, 0.44), Dec 29, 2026
+        _FH = _FW * H3 / W3
+        def _w2p(wx, wy):
+            return ((wx - (_CX - _FW / 2)) / _FW * W3, ((_CY + _FH / 2) - wy) / _FH * H3)
+
+        _stats = {"loudest_home_dba": 61.6, "median_home_dba": 54.4,
+                  "loudest_western_home_dba": 60.5,
+                  "westward_table_ft": {"100": 70.9, "250": 69.3, "500": 67.3,
+                                        "750": 65.6, "1000": 64.1, "1500": 61.7}}
+        _sp = os.path.join(RENDER_DIR, "acoustic_stats.json")
+        if os.path.exists(_sp):
+            try:
+                _stats.update(_json.load(open(_sp)))
+            except Exception:
+                pass
+
+        _heat = os.path.join(RENDER_DIR, "acoustic_field_03.png")
+        if os.path.exists(_heat):
+            _hov = Image.open(_heat).convert("RGBA")
+            if _hov.size != im3.size:
+                _hov = _hov.resize(im3.size)
+            im3 = Image.alpha_composite(im3, _hov)
+
+        _geo = Image.new("RGBA", im3.size, (0, 0, 0, 0))
+        _gd = ImageDraw.Draw(_geo)
+        # Surveyed parcel boundary: EPSG:3857 (reprojected from the EPSG:2272
+        # survey DWG) converted to scene-local meters via site_meta extents.
+        _gj = os.path.join(RENDER_DIR, "survey_boundary_3857.geojson")
+        if os.path.exists(_gj):
+            try:
+                _feats = _json.load(open(_gj))["features"]
+                _mcx, _mcy, _mf = -8882627.445, 4907663.62, 4076.0 / 5343.33
+                for _f in _feats:
+                    _pts = [_w2p((p[0] - _mcx) * _mf, (p[1] - _mcy) * _mf)
+                            for p in _f["geometry"]["coordinates"]]
+                    if _f["properties"].get("closed") and len(_pts) > 2:
+                        _pts = _pts + [_pts[0]]
+                    if len(_pts) > 1:
+                        _gd.line(_pts, fill=(0, 229, 255, 70), width=max(3, W3 // 640))
+                        _gd.line(_pts, fill=(170, 242, 255, 235), width=max(1, W3 // 1280))
+            except Exception:
+                pass
+        # Dashed distance arcs from the engine hall pad SW edge midpoint (546, 527) m
+        _acx, _acy = _w2p(546.0, 527.0)
+        for _ft in (100, 500, 1000):
+            _r = _ft * 0.3048 / _FW * W3
+            for _a0 in range(0, 360, 6):
+                _a1 = math.radians(_a0)
+                _a2 = math.radians(_a0 + 3)
+                _gd.line([(_acx + _r * math.cos(_a1), _acy - _r * math.sin(_a1)),
+                          (_acx + _r * math.cos(_a2), _acy - _r * math.sin(_a2))],
+                         fill=(255, 255, 255, 170), width=max(1, W3 // 1280))
+        im3 = Image.alpha_composite(im3, _geo)
+
+        _tbl = _stats["westward_table_ft"]
         im3 = draw_header_footer(
             im3, st3,
-            "GEOREFERENCED TOP-DOWN PLAN  |  SETBACKS & ILLUSTRATIVE DISTANCE ZONES",
-            "Orthographic 1:1 Scale (EPSG:3857)  |  Nearby OSM homes, Langan property line, illustrative rings & 1,500-ft buffer",
-            "ACOUSTIC NOTE:",
-            "Rings show ILLUSTRATIVE DISTANCE / NOISE-DISSIPATION ZONES ONLY (100 / 250 / 500 / 1,000 / 1,500 ft). NO CERTIFIED dBA VALUES. Pending licensed acoustic study."
+            "GEOREFERENCED TOP-DOWN PLAN  |  ILLUSTRATIVE ACOUSTIC RADIATION MODEL",
+            "Modeled sound field (free-field spreading, minus 6 dB per doubling)  |  Surveyed parcel boundary (Langan)  |  555 OSM homes in scene, data center side of the river only",
+            "ACOUSTIC MODEL (ILLUSTRATIVE):",
+            "Modeled, NOT measured, NOT a licensed acoustic study. Engine halls loudest (Cat G3520K, anchor approx 75 dBA at 23 ft per drawing GAC1NBE008-A, halls enclosed). No terrain shielding, ground or weather effects. Engine halls westward: 100 ft %.1f, 500 ft %.1f, 1,000 ft %.1f dBA. Loudest western home approx %.1f dBA." % (_tbl["100"], _tbl["500"], _tbl["1000"], _stats["loudest_western_home_dba"])
         )
         ov3 = Image.new("RGBA", im3.size, (0, 0, 0, 0))
         d3 = ImageDraw.Draw(ov3)
-        draw_legend(d3, st3, 38, 126, "ILLUSTRATIVE ZONES (PENDING ACOUSTIC STUDY)", [
-            ((245, 45, 38, 255),   "100 ft Inner Ring  /  Langan Property Line"),
-            ((245, 125, 28, 255),  "250 ft Illustrative Distance Ring"),
-            ((245, 205, 35, 255),  "500 ft Illustrative Distance Ring"),
-            ((45, 205, 245, 255),  "1,000 ft Illustrative Noise-Dissipation Limit"),
-            ((175, 112, 245, 255), "1,500 ft Langan Residential Buffer Reference"),
-            ((225, 85, 165, 255),  "Bloom Energy Fuel Cells (~1,685 MW, ~52%)"),
-            ((235, 105, 55, 255),  "Natural Gas Engine Halls (~50%)"),
-            ((115, 210, 120, 255), "Langan 10-ft H / 100-ft W Berm + Trees"),
+        draw_legend(d3, st3, 38, 126, "MODELED SOUND LEVELS (dBA, ILLUSTRATIVE)", [
+            ((214, 48, 49, 255),   "85+ dBA: at the engine halls (loudest source)"),
+            ((242, 145, 44, 255),  "75 dBA band"),
+            ((249, 184, 64, 255),  "70 dBA band"),
+            ((197, 224, 120, 255), "60 dBA band"),
+            ((110, 190, 170, 255), "50 dBA band"),
+            ((170, 242, 255, 255), "Surveyed parcel boundary (Langan survey)"),
+            ((255, 255, 255, 255), "Dashed arcs: 100 / 500 / 1,000 ft from engine halls"),
         ])
-        draw_callout(d3, st3, (70, 1080),   (526, 1186), "Closest Home to the Parcel Line", "385 Henderson Road, about 89 ft from the house to the county parcel", accent=(245, 172, 48, 255))
-        draw_callout(d3, st3, (70, 210),    (921, 130),  "101 Railroad Street Rear", "Closest measured home to a data center: 1,566 ft to the DC-02 wall", accent=(245, 172, 48, 255))
-        draw_callout(d3, st3, (1900, 136),  (1778, 394), "NE Enclosed Engines (+/-109 ac)", "G3520K engines in buildings; layout is not on the sketch", accent=(245, 125, 75, 255))
-        draw_callout(d3, st3, (1940, 1080), (1940, 1002),"14 Data Center Buildings", "3,248 MW total (Langan Dec 21/22)", accent=(120, 195, 255, 255))
+        draw_callout(d3, st3, (70, 1165),   (475, 952),  "Nearest Homes (Oak Drive / Mount Vernon)", "Modeled approx %.1f dBA at loudest western home" % _stats["loudest_western_home_dba"], accent=(245, 172, 48, 255))
+        draw_callout(d3, st3, (1900, 136),  (1835, 432), "NE Engine Halls (+/-109 ac)", "Loudest source, Cat G3520K gensets in halls", accent=(245, 125, 75, 255))
+        draw_callout(d3, st3, (1940, 1080), (2055, 1027), "14 Data Center Buildings", "3,248 MW total (Langan Dec 21/22)", accent=(120, 195, 255, 255))
 
         # Exact orthographic scale bar for ortho_scale=3100m across full width W3
         sb_x, sb_y = st3.pt((2215, 1295))
@@ -256,6 +312,7 @@ def process_all_views():
         im3.convert("RGB").save(out3, optimize=True)
         print(f"[Annotate] Saved {out3} ({im3.size[0]}x{im3.size[1]})")
 
+
     # --------------------------------------------------------------------------
     # VIEW 4: 04_power_and_berm_closeup_hq.png (4K UHD 3840x2160)
     # --------------------------------------------------------------------------
@@ -268,16 +325,16 @@ def process_all_views():
             "POWER GENERATION & BERM CLOSE-UP  |  BLOOM FUEL CELLS & NATURAL GAS ENGINES",
             "Oblique 3D Architectural Detail  |  3-4 GW Concept Split: ~1,685 MW Open-Air Bloom Fuel Cells + Enclosed Natural Gas Engines",
             "CONCEPTUAL PLACEHOLDERS:",
-            "Bloom double stack per Langan, about 18.5 ft. Engine halls use Cat G3520K package size; hall and stack heights are placeholders. DC height 65 ft. Berm per Langan."
+            "Bloom triple stack per developer direction (Dec 28), about 27.8 ft. Engine halls use Cat G3520K package size; hall and stack heights are placeholders. DC height 65 ft. Berm 20 ft per developer direction (Dec 30), width per Langan."
         )
         ov4 = Image.new("RGBA", im4.size, (0, 0, 0, 0))
         d4 = ImageDraw.Draw(ov4)
-        draw_callout(d4, st4, (64, 175),    (866, 907),  "Bloom Energy North Yard (+/-1,005 MW)", "+/-25.6 ac open-air double stack, about 18.5 ft", accent=(235, 115, 185, 255))
-        draw_callout(d4, st4, (64, 1140),   (584, 1222), "Langan 10-ft High / 100-ft Wide Berm", "Western residential earthwork + organic tree screen", accent=(120, 215, 125, 255))
+        draw_callout(d4, st4, (64, 175),    (866, 907),  "Bloom Energy North Yard (+/-1,005 MW)", "+/-25.6 ac open-air triple stack, about 27.8 ft", accent=(235, 115, 185, 255))
+        draw_callout(d4, st4, (64, 1140),   (584, 1222), "20-ft High / 100-ft Wide Berm", "Western residential earthwork + organic tree screen; raised from 10 ft (Dec 30)", accent=(120, 215, 125, 255))
         draw_callout(d4, st4, (790, 155),   (1211, 614), "NE Enclosed Engines (+/-109 ac)", "G3520K packages in 3-level halls; hall layout is a placeholder", accent=(245, 125, 75, 255))
         draw_callout(d4, st4, (1680, 250),  (1380, 860), "Central Power Gen Building (+/-10 ac)", "Building envelope follows the Langan pad; height is a placeholder", accent=(245, 125, 75, 255))
         draw_callout(d4, st4, (1845, 500),  (2180, 676), "Two-Story Data Center Buildings", "154,655 sf baseplate, 65 ft building height", accent=(120, 195, 255, 255))
-        draw_callout(d4, st4, (1130, 1290), (1600, 1034),"Bloom South Yard (+/-680 MW)", "+/-17 ac open-air double stack, about 18.5 ft", accent=(235, 115, 185, 255))
+        draw_callout(d4, st4, (1130, 1290), (1600, 1034),"Bloom South Yard (+/-680 MW)", "+/-17 ac open-air triple stack, about 27.8 ft", accent=(235, 115, 185, 255))
         im4 = Image.alpha_composite(im4, ov4)
         out4 = os.path.join(RENDER_DIR, "04_power_and_berm_closeup_hq.png")
         im4.convert("RGB").save(out4, optimize=True)

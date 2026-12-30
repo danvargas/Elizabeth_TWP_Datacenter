@@ -48,7 +48,7 @@ DC_HEIGHT_M         = 65.0 * FT_TO_M        # 65 ft confirmed by Tim Hendricks, 
 # server, not a published two-high elevation. The model shows two of those servers one above the
 # other, about 18.5 ft. Row spacing is a PLACEHOLDER. Tim Hendricks proposed 3-high stacking on
 # Dec 28; the sketch Zach sent was not revised.
-BLOOM_LEVELS        = 2
+BLOOM_LEVELS        = 3   # Dec 29, 2026: Tim Hendricks directed 3-high stacking (Dec 28), superseding the Langan double-stack label
 BLOOM_SERVER_KW     = 325.0
 BLOOM_UNIT_LEN_M    = (34.0 + 2.0 / 12.0) * FT_TO_M
 BLOOM_UNIT_WID_M    = 4.5 * FT_TO_M
@@ -72,7 +72,7 @@ GENSET_LEN_M        = (504.0 / 12.0) * FT_TO_M
 GENSET_WID_M        = (148.0 / 12.0) * FT_TO_M
 GENSET_CLEAR_M      = 12.0 * FT_TO_M
 CAMPUS_MW           = 14 * 232.0
-BERM_HEIGHT_M       = 10.0 * FT_TO_M        # 10 ft EXACT LANGAN SPEC
+BERM_HEIGHT_M       = 20.0 * FT_TO_M        # 20 ft, raised from Langan 10 ft at Tim Hendricks's request (Dec 30, 2026)
 BERM_HALF_BASE_M    = 50.0 * FT_TO_M        # +/- 100 ft wide EXACT LANGAN SPEC
 BERM_HALF_CREST_M   = 11.0 * FT_TO_M
 BERM_TREE_MIN_H_M   = 25.0 * FT_TO_M        # 25-34 ft PLACEHOLDER screening trees
@@ -110,11 +110,13 @@ def parse_cli_args():
 CLI = parse_cli_args()
 
 def modeled_home(u, v):
-    """Neighborhoods shown in the community model, including the closest homes."""
+    """Neighborhoods shown in the community model, data center side of the
+    Youghiogheny River only (Dec 30, 2026 direction). The old north box
+    (Railroad Street Rear, South Versailles Township) is across the river
+    and is no longer modeled or featured."""
     in_west = 0.14 <= u <= 0.42 and 0.24 <= v <= 0.68
     in_south = 0.33 <= u <= 0.46 and 0.72 <= v <= 0.94
-    in_north = 0.30 <= u <= 0.43 and 0.11 <= v <= 0.24
-    return in_west or in_south or in_north
+    return in_west or in_south
 
 # ------------------------------------------------------------------------------
 # Load USGS 3DEP DEM, Site Metadata, and OSM Residential Buildings
@@ -190,10 +192,14 @@ DC_PAD_SIZE = {
     dc["name"]: (dc["pad_l"], dc["pad_w"]) for dc in LANGAN["dc"]
 }
 
-# View 2 looks from 101 Railroad Street Rear, the closest dwelling to a data center wall.
-# Measured 1,566 ft from that county house footprint to the DC-02 wall.
-VIEW2_CAM_U, VIEW2_CAM_V = 0.39512, 0.18188
-VIEW2_TGT_U, VIEW2_TGT_V = 0.45119, 0.23916
+# View 2 looks from 26 Oak Drive, Buena Vista (Oak Drive neighborhood,
+# Elizabeth Township), the closest home to a data center wall on the data
+# center side of the Youghiogheny River. Measured 1,807 ft from that house
+# footprint to the DC_10 wall. The previous viewpoint, 101 Railroad Street
+# Rear (1,566 ft to DC_02), is across the river in South Versailles Township
+# and was removed Dec 30, 2026 per the river-side homes rule.
+VIEW2_CAM_U, VIEW2_CAM_V = 0.39883, 0.55444
+VIEW2_TGT_U, VIEW2_TGT_V = 0.56297, 0.53219
 
 BLOOM_YARDS = [
     (b["name"], [tuple(pt) for pt in b["yard_uv"]], b["rot"], tuple(b["unit_pitch_m"]))
@@ -806,7 +812,7 @@ COL_ROADS       = make_collection("02_Campus_Access_Roads")
 COL_DC          = make_collection("03_DataCenters_14_Langan")
 COL_BLOOM       = make_collection("04_Bloom_FuelCells_50pct")
 COL_ENGINE     = make_collection("05_GasEngines_PowerGen_50pct")
-COL_BERM        = make_collection("06_Berm_10ft_and_Trees")
+COL_BERM        = make_collection("06_Berm_20ft_and_Trees")
 COL_HOMES       = make_collection("07_Nearby_Homes_OSM")
 COL_RINGS       = make_collection("08_Noise_and_Setback_Overlays")
 COL_LANDFILL    = make_collection("09_DeedRestricted_Landfill")
@@ -1702,6 +1708,86 @@ def build_terrain_and_river():
 TERRAIN_OBJ = build_terrain_and_river()
 
 # ------------------------------------------------------------------------------
+# 1b. Low-Resolution Horizon Skirt (Dec 30, 2026)
+# Extends the landscape for kilometers beyond the detailed 3DEP terrain so the
+# background reads as continuing country instead of ending at the sky. Data:
+# AWS Terrain Tiles (terrarium, USGS 3DEP / SRTM blend) elevation sampled on a
+# 100 m grid + Esri World Imagery mosaic, prepared into gis/horizon/ by
+# prep_horizon.py. One low-poly mesh, one material. The detailed terrain area
+# is cut out with a 60 m overlap tucked 1.0 m under the detailed terrain edge.
+# ------------------------------------------------------------------------------
+def build_horizon_skirt():
+    hdir = os.path.join(GIS_DIR, "horizon")
+    meta_path = os.path.join(hdir, "horizon_meta.json")
+    if not os.path.exists(meta_path):
+        print("[Horizon] gis/horizon/ data missing, skipping skirt")
+        return None
+    with open(meta_path) as f:
+        hm = json.load(f)
+    elev = np.load(os.path.join(hdir, "horizon_elev.npy")).astype(np.float32)
+    gh, gw = elev.shape
+    x0, x1 = float(hm["x_min"]), float(hm["x_max"])
+    y0, y1 = float(hm["y_min"]), float(hm["y_max"])
+    sink = 1.0
+    # Inner cutout: detailed terrain extent shrunk by the overlap margin
+    ix = WIDTH_M / 2.0 - 60.0
+    iy = HEIGHT_M / 2.0 - 60.0
+
+    bm = bmesh.new()
+    grid = []
+    for j in range(gh):
+        # elev row 0 is the north edge (y_max), same convention as the DEM
+        y = y1 - (y1 - y0) * j / (gh - 1)
+        row = []
+        for i in range(gw):
+            x = x0 + (x1 - x0) * i / (gw - 1)
+            z = float(elev[j, i]) - sink
+            row.append(bm.verts.new((x, y, z)))
+        grid.append(row)
+    bm.verts.ensure_lookup_table()
+    uv_layer = bm.loops.layers.uv.new("UVMap")
+    for j in range(gh - 1):
+        for i in range(gw - 1):
+            cx = x0 + (x1 - x0) * (i + 0.5) / (gw - 1)
+            cy = y1 - (y1 - y0) * (j + 0.5) / (gh - 1)
+            if abs(cx) < ix and abs(cy) < iy:
+                continue  # detailed terrain covers this cell
+            f = bm.faces.new((grid[j][i], grid[j + 1][i], grid[j + 1][i + 1], grid[j][i + 1]))
+            f.smooth = True
+            uvs = [
+                (i / (gw - 1), 1.0 - j / (gh - 1)),
+                (i / (gw - 1), 1.0 - (j + 1) / (gh - 1)),
+                ((i + 1) / (gw - 1), 1.0 - (j + 1) / (gh - 1)),
+                ((i + 1) / (gw - 1), 1.0 - j / (gh - 1)),
+            ]
+            for loop, uv in zip(f.loops, uvs):
+                loop[uv_layer].uv = uv
+
+    mesh = bpy.data.meshes.new("Horizon_Skirt_LowRes_Mesh")
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new("Horizon_Skirt_LowRes", mesh)
+    link_obj(obj, COL_TERRAIN)
+
+    mat = bpy.data.materials.new("Mat_Horizon_Satellite_LowRes")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    bsdf.inputs["Roughness"].default_value = 0.95
+    if "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = 0.05
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    img = bpy.data.images.load(os.path.join(hdir, "horizon_sat.png"))
+    img.pack()
+    tex.image = img
+    nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+    mesh.materials.append(mat)
+    print(f"[Horizon] skirt built: {gw}x{gh} grid over {x1 - x0:.0f} x {y1 - y0:.0f} m")
+    return obj
+
+HORIZON_OBJ = build_horizon_skirt()
+
+# ------------------------------------------------------------------------------
 # Geometry Helpers
 # ------------------------------------------------------------------------------
 def add_box(name, cx, cy, z_bottom, sx, sy, sz, rot_deg, mat, col):
@@ -2130,7 +2216,7 @@ def add_polygon_slab(name, poly, z_top, pad_mat, col, depth=2.2):
     return obj
 
 def build_bloom_yard(prefix, yard_uv, rot_deg, _pitch):
-    """Fill the traced Langan yard with open-air double-stack fuel cells up to the labeled MW."""
+    """Fill the traced Langan yard with open-air triple-stack fuel cells up to the labeled MW."""
     pad = GRADED_PADS[prefix]
     poly, x, y, z_pad = pad["poly"], pad["cx"], pad["cy"], pad["z_pad"]
     rad = math.radians(rot_deg)
@@ -2190,7 +2276,7 @@ def build_bloom_yard(prefix, yard_uv, rot_deg, _pitch):
         centers = [centers[min(len(centers) - 1, int(i * step))] for i in range(target_stacks)]
     servers = len(centers) * BLOOM_LEVELS
     print(
-        f"[Bloom] {prefix}: {len(centers)} double stacks x {BLOOM_LEVELS} servers = {servers} x {BLOOM_SERVER_KW:.0f} kW "
+        f"[Bloom] {prefix}: {len(centers)} stacks x {BLOOM_LEVELS} servers = {servers} x {BLOOM_SERVER_KW:.0f} kW "
         f"= {servers * BLOOM_SERVER_KW / 1000.0:.1f} MW; target {BLOOM_YARD_MW[prefix]:.0f} MW; pitch {used_pitch}",
         flush=True,
     )
@@ -2508,7 +2594,7 @@ build_evergreen_prototype("Proto_NorwaySpruce", MAT_FOL_SPRUCE,  height=11.5, ba
 build_evergreen_prototype("Proto_Hemlock",      MAT_FOL_HEMLOCK, height=10.5, base_spread=0.31, droop=0.18, seed=707)
 
 # ------------------------------------------------------------------------------
-# 7. Proposed 10-ft High, +/- 100-ft Wide Berm + Geometry Nodes Forest Scattering
+# 7. Proposed 20-ft High, +/- 100-ft Wide Berm + Geometry Nodes Forest Scattering
 # ------------------------------------------------------------------------------
 def build_gn_tree_scatter_modifier(obj, mod_name, proto_col, density_attr, dist_min, density_max,
                                    scale_min, scale_max, seed, keep_emitter_mesh=True):
@@ -2638,7 +2724,7 @@ def build_gn_tree_scatter_modifier(obj, mod_name, proto_col, density_attr, dist_
     return obj
 
 def build_berm_and_gn_forest():
-    # A. Smooth curved 10-ft high, +/- 100-ft wide landscaped earthen berm
+    # A. Smooth curved 20-ft high, +/- 100-ft wide landscaped earthen berm
     xy_pts = [uv_to_xy(u, v) for u, v in BERM_UV_PTS]
     berm_dense = []
     for i in range(len(xy_pts) - 1):
@@ -2685,17 +2771,17 @@ def build_berm_and_gn_forest():
             f = bm.faces.new((rings[i][k], rings[i][k + 1], rings[i + 1][k + 1], rings[i + 1][k]))
             f.smooth = True
 
-    mesh = bpy.data.meshes.new("Langan_10ft_Berm_Mesh")
+    mesh = bpy.data.meshes.new("Langan_20ft_Berm_Mesh")
     bm.to_mesh(mesh)
     bm.free()
     attr_b = mesh.attributes.new(name="berm_tree_density", type='FLOAT', domain='POINT')
     attr_b.data.foreach_set("value", berm_dens_vals)
 
-    berm_obj = bpy.data.objects.new("Langan_10ft_High_100ft_Wide_Berm", mesh)
+    berm_obj = bpy.data.objects.new("Langan_20ft_High_100ft_Wide_Berm", mesh)
     berm_obj.data.materials.append(MAT_BERM_GRASS)
     link_obj(berm_obj, COL_BERM)
 
-    # Geometry Nodes dense multi-species screening trees on the 10-ft berm (25-34 ft placeholder scale)
+    # Geometry Nodes dense multi-species screening trees on the 20-ft berm (25-34 ft placeholder scale)
     # Prototypes average ~11.2m tall -> scale 0.68..0.94 gives 7.6m..10.5m (25..34 ft)!
     build_gn_tree_scatter_modifier(
         berm_obj, "GN_Berm_Tree_Screen", COL_TREE_PROTOS, "berm_tree_density",
@@ -2774,7 +2860,7 @@ def build_berm_and_gn_forest():
             belt = (dist >= 15.0) & (dist <= 46.0) & (zz > z_water + 4.5)
             dens = np.where(belt, np.maximum(dens, 0.88), dens)
 
-    # Mask out 10-ft berm footprint (berm has its own dedicated GN scatter)
+    # Mask out 20-ft berm footprint (berm has its own dedicated GN scatter)
     pts_flat = np.stack([xx.ravel(), yy.ravel()], axis=1)
     d2_berm = np.min(((pts_flat[:, None, :] - berm_pts_np[None, :, :]) ** 2).sum(axis=2), axis=1).reshape(xx.shape)
     dens = np.where(d2_berm < (BERM_HALF_BASE_M * 1.15) ** 2, 0.0, dens)
@@ -2800,7 +2886,7 @@ def build_berm_and_gn_forest():
             min_d2_home = np.minimum(min_d2_home, d2)
         dens = np.where(min_d2_home.reshape(xx.shape) < 13.5 ** 2, 0.0, dens)
 
-    # Sightline clearance from 101 Railroad Street Rear toward DC-02
+    # Sightline clearance from 26 Oak Drive toward DC_10
     c2_x, c2_y = uv_to_xy(VIEW2_CAM_U, VIEW2_CAM_V)
     t2_x, t2_y = uv_to_xy(VIEW2_TGT_U, VIEW2_TGT_V)
     v2_dx, v2_dy = t2_x - c2_x, t2_y - c2_y
@@ -2811,7 +2897,7 @@ def build_berm_and_gn_forest():
     dist_c2 = np.sqrt(rx_c2 * rx_c2 + ry_c2 * ry_c2)
     along_c2 = rx_c2 * ux_c2 + ry_c2 * uy_c2
     perp_c2  = np.abs(-rx_c2 * uy_c2 + ry_c2 * ux_c2)
-    # Keep the closest house and the river sightline open in front of the lens
+    # Keep the closest house and the sightline open in front of the lens
     in_c2_clear = (dist_c2 < 52.0) | ((along_c2 > 0.0) & (along_c2 < 190.0) & (perp_c2 < along_c2 * 0.28 + 16.0))
     dens = np.where(in_c2_clear, 0.0, dens)
 
@@ -3085,7 +3171,7 @@ def make_camera(name, loc_xyz, target_xyz, lens_mm=34.0, ortho=False, ortho_scal
     cam_data = bpy.data.cameras.new(name)
     cam_data.lens = lens_mm
     cam_data.clip_start = 1.0
-    cam_data.clip_end = 15000.0
+    cam_data.clip_end = 30000.0  # far enough for the low-res horizon skirt
     if ortho:
         cam_data.type = 'ORTHO'
         cam_data.ortho_scale = ortho_scale
@@ -3106,8 +3192,8 @@ cam1 = make_camera("Cam_01_Aerial_Overview",
                    (180.0, 80.0, 50.0),
                    lens_mm=32.0)
 
-# Cam 2: Nearest home to a data center building.
-# 101 Railroad Street Rear, north bank of the Youghiogheny, is 1,566 ft from the DC_02 wall.
+# Cam 2: Nearest home to a data center building on the data center side of
+# the river. 26 Oak Drive, Buena Vista, is 1,807 ft from the DC_10 wall.
 c2_x, c2_y = uv_to_xy(VIEW2_CAM_U, VIEW2_CAM_V)
 c2_z = get_elev_m(VIEW2_CAM_U, VIEW2_CAM_V)
 t2_x, t2_y = uv_to_xy(VIEW2_TGT_U, VIEW2_TGT_V)
@@ -3118,7 +3204,7 @@ cam2 = make_camera("Cam_02_Nearest_Home_Sightline",
                    lens_mm=28.0)
 
 # Cam 3: Georeferenced Top-Down Orthographic Map View
-# Shift north slightly so 101 Railroad Street Rear stays below the annotation header.
+# Frame chosen so the campus and the Oak Drive neighborhood read cleanly.
 c3_x, c3_y = uv_to_xy(0.51, 0.44)
 cam3 = make_camera("Cam_03_Noise_Contours_TopDown",
                    (c3_x, c3_y, cz_site + 2600.0),
@@ -3173,7 +3259,7 @@ def export_twinmotion_assets():
 
     # 2. Clean .fbx for Twinmotion (site terrain, river, roads, buildings, power yards, berm, OSM homes & cameras;
     #    hide GN scatter forest emitter during FBX export so Twinmotion can cleanly paint native SpeedTree forest
-    #    without a massive unrealized/exploded mesh, while keeping the 10-ft berm earthwork intact!)
+    #    without a massive unrealized/exploded mesh, while keeping the 20-ft berm earthwork intact!)
     prev_forest_vp = FOREST_OBJ.hide_viewport
     FOREST_OBJ.hide_viewport = True
     # Temporarily disable GN modifier on berm for clean earthwork mesh in FBX (GLB already carries all instanced trees)
@@ -3235,7 +3321,7 @@ if not CLI["skip_export"]:
 ALL_RENDERS = [
     (1, "raw_01_aerial_overview_hq.png",        cam1, False, 0.19),
     (2, "raw_02_nearest_home_sightline_hq.png", cam2, False, 0.14),
-    (3, "raw_03_noise_contours_topdown_hq.png", cam3, True,  0.00),
+    (3, "raw_03_noise_contours_topdown_hq.png", cam3, False, 0.00),  # Dec 29, 2026: rings off; View 3 acoustics are the modeled radiating field composited by annotate_renders.py,
     (4, "raw_04_power_and_berm_closeup_hq.png", cam4, False, 0.16),
 ]
 

@@ -1,0 +1,10 @@
+{
+ "x_min": -11000.0,
+ "x_max": 11000.0,
+ "y_min": -9000.0,
+ "y_max": 9000.0,
+ "grid_w": 220,
+ "grid_h": 180,
+ "z_base": 220.760986328125,
+ "sources": "AWS Terrain Tiles terrarium z12 (USGS 3DEP/SRTM); Esri World Imagery z14"
+}
