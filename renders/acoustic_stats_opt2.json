@@ -1,0 +1,20 @@
+{
+ "loudest_home_dba": 61.6,
+ "median_home_dba": 53.9,
+ "westward_table_ft": {
+  "100": 74.0,
+  "250": 73.5,
+  "500": 70.5,
+  "750": 66.5,
+  "1000": 64.3,
+  "1500": 61.4
+ },
+ "loudest_western_home_dba": 60.2,
+ "homes_scope": "data center side of the Youghiogheny River only (Dec 30, 2026)",
+ "same_side_homes": 842,
+ "layout": "gis/langan_layout_opt2.json (Option 2)",
+ "arc_center_xy": [
+  513.5,
+  790.8
+ ]
+}

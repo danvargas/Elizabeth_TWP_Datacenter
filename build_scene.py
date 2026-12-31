@@ -57,6 +57,10 @@ BLOOM_MODULES       = 8
 BLOOM_YARD_MW       = {
     "Bloom_North_1005MW": 1005.0,
     "Bloom_South_680MW": 680.0,
+    # Option 2 yards (concept sketch page 2), added Dec 30, 2026
+    "Bloom_North_832MW": 832.0,
+    "Bloom_South_554MW": 554.0,
+    "Bloom_Southeast_324MW": 324.0,
 }
 # Gas engines: Caterpillar G3520K packages from the Cleveland Brothers note Tim forwarded
 # (2.5 MW, enclosure about 504 in x 148 in, 12 ft side clearance). Tim proposed 3 levels in buildings.
@@ -182,7 +186,7 @@ def get_water_z_uv(u, v):
 # Site Layout Definitions (Langan Dec 21/22 Concept Plan)
 # Coordinates come from gis/langan_layout.json, traced from concept-sketch page 1.
 # ------------------------------------------------------------------------------
-with open(os.path.join(GIS_DIR, "langan_layout.json")) as f:
+with open(os.path.join(GIS_DIR, os.environ.get("HENDERSON_LAYOUT", "langan_layout.json"))) as f:
     LANGAN = json.load(f)
 
 DC_BUILDINGS = [
@@ -200,6 +204,12 @@ DC_PAD_SIZE = {
 # and was removed Dec 30, 2026 per the river-side homes rule.
 VIEW2_CAM_U, VIEW2_CAM_V = 0.39883, 0.55444
 VIEW2_TGT_U, VIEW2_TGT_V = 0.56297, 0.53219
+# Option 2 override (Dec 30, 2026): runners set HENDERSON_VIEW2_CAM="u,v" and
+# HENDERSON_VIEW2_TGT="u,v" (Rischitelli parcel on Lexington Dr -> DC_03).
+if os.environ.get("HENDERSON_VIEW2_CAM"):
+    VIEW2_CAM_U, VIEW2_CAM_V = (float(x) for x in os.environ["HENDERSON_VIEW2_CAM"].split(","))
+if os.environ.get("HENDERSON_VIEW2_TGT"):
+    VIEW2_TGT_U, VIEW2_TGT_V = (float(x) for x in os.environ["HENDERSON_VIEW2_TGT"].split(","))
 
 BLOOM_YARDS = [
     (b["name"], [tuple(pt) for pt in b["yard_uv"]], b["rot"], tuple(b["unit_pitch_m"]))
@@ -344,7 +354,8 @@ def gensets_per_hall(length_m, width_m):
 
 def plan_engine_halls():
     """Place enclosed engine halls inside the Langan yards. Building layout is not on the sketch."""
-    bloom_mw = sum(BLOOM_YARD_MW.values())
+    # Only the yards in the loaded layout count; BLOOM_YARD_MW also holds the other option's yards.
+    bloom_mw = sum(BLOOM_YARD_MW[name] for name, _uv, _rot, _pitch in BLOOM_YARDS)
     engine_mw = CAMPUS_MW - bloom_mw
     genset_target = int(math.ceil(engine_mw / GENSET_MW))
 
@@ -401,7 +412,7 @@ def plan_engine_halls():
                 break
         elif len(found) > len(candidates):
             candidates = found
-    if len(candidates) > halls_needed:
+    if halls_needed > 0 and len(candidates) > halls_needed:
         step = len(candidates) / halls_needed
         candidates = [candidates[min(len(candidates) - 1, int(i * step))] for i in range(halls_needed)]
 
@@ -3223,7 +3234,7 @@ cam4 = make_camera("Cam_04_Power_and_Berm_Closeup",
                    lens_mm=32.0)
 
 scene.camera = cam1
-blend_path = os.path.join(BASE_DIR, "elizabeth_twp_datacenter.blend")
+blend_path = os.path.join(BASE_DIR, os.environ.get("HENDERSON_BLEND", "elizabeth_twp_datacenter.blend"))
 bpy.ops.wm.save_as_mainfile(filepath=blend_path)
 print("[Blend] Saved upgraded 4K Metal/GN scene:", blend_path)
 
